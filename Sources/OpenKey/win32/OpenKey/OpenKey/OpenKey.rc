@@ -207,7 +207,7 @@ BEGIN
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,88,130,10
     CONTROL         "Cho phép gõ trong các ngôn ngữ khác",IDC_CHECK_OTHER_LANGUAGES,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,106,140,10
-    CONTROL         "Tự tắt/bật tiếng Việt theo bộ gõ Nhật, Trung, Hàn",IDC_CHECK_AUTO_SWITCH_IME,
+    CONTROL         "Tự tắt/bật tiếng Việt theo bộ gõ tiếng Nhật",IDC_CHECK_AUTO_SWITCH_IME,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,151,106,195,10
     CONTROL         "Tạm tắt OpenKey bằng phím Alt",IDC_CHECK_TEMP_OFF_OPEN_KEY,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,151,88,123,10
@@ -495,7 +495,7 @@ BEGIN
     IDS_STRING_OTHER_LANGUAGES 
                             "Cho phép gõ tiếng Việt với các ngôn ngữ ngoài tiếng Anh"
     IDS_STRING_AUTO_SWITCH_IME 
-                            "Khi bạn chuyển sang bộ gõ tiếng Nhật (Hiragana, Katakana), tiếng Trung, tiếng Hàn..., OpenKey sẽ tự động chuyển sang chế độ tiếng Anh (E). Khi trở về chế độ chữ Latinh (A), tiếng Anh hoặc tiếng Việt, OpenKey sẽ tự động bật lại tiếng Việt (V)."
+                            "Khi bạn chuyển sang bộ gõ tiếng Nhật (Hiragana, Katakana), OpenKey sẽ tự động chuyển sang chế độ tiếng Anh (E). Khi trở về chế độ chữ Latinh (A), tiếng Anh hoặc tiếng Việt, OpenKey sẽ tự động bật lại tiếng Việt (V)."
 END
 
 STRINGTABLE

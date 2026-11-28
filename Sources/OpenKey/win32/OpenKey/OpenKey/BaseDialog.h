@@ -28,11 +28,12 @@ protected:
 	virtual INT_PTR eventProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) = 0;
 public:
 	BaseDialog(const HINSTANCE& hInstance, const int& resourceId);
-	void show();
+	virtual ~BaseDialog() {}
+	virtual void show();
 	void bringOnTop();
 	virtual void fillData() = 0;
 
 	HWND getHwnd();
-	void closeDialog();
+	virtual void closeDialog();
 	friend INT_PTR CALLBACK DialogProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 };

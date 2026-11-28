@@ -1,4 +1,4 @@
-/*----------------------------------------------------------
+﻿/*----------------------------------------------------------
 OpenKey - The Cross platform Open source Vietnamese Keyboard application.
 
 Copyright (C) 2019 Mai Vu Tuyen
@@ -12,17 +12,16 @@ You can fork, modify, improve this program. If you
 redistribute your new version, it MUST be open source.
 -----------------------------------------------------------*/
 #pragma once
-#include "BaseDialog.h"
+#include "ModernWindow.h"
 
-class AboutDialog :	public BaseDialog {
+//shared by About window and "Giới thiệu" page of main window
+vector<ui::ItemPtr> buildAboutItems(HWND* owner);
+void checkForUpdate(HWND owner);
+
+class AboutDialog : public ui::ModernWindow {
 protected:
-	INT_PTR eventProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
-	void initDialog();
+	void onCreate() override;
 public:
-	AboutDialog(const HINSTANCE & hInstance, const int & resourceId);
-	~AboutDialog();
-	virtual void fillData() override;
-private:
-	HWND hUpdateButton;
-	void onUpdateButton();
+	AboutDialog(const HINSTANCE& hInstance, const int& resourceId);
+	virtual ~AboutDialog();
 };

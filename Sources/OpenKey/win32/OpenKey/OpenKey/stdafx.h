@@ -86,4 +86,6 @@ extern int vRememberCode;
 extern int vOtherLanguage;
 extern int vTempOffOpenKey;
 extern int vAutoSwitchByIME;
+extern int vAutoRestoreVietnamese;
+extern int vThemeMode;
 extern int vFixChromiumBrowser;

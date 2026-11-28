@@ -12,6 +12,9 @@ You can fork, modify, improve this program. If you
 redistribute your new version, it MUST be open source.
 -----------------------------------------------------------*/
 #include "AppDelegate.h"
+#include "UITheme.h"
+
+extern void OnAutoSwitchByIMEChanged();
 
 static AppDelegate* _instance;
 
@@ -40,7 +43,9 @@ int vQuickEndConsonant = 0;
 int vOtherLanguage = 1;
 int vRememberCode = 1;
 int vTempOffOpenKey = 0;
-int vAutoSwitchByIME = 1; //auto turn off/on Vietnamese with Japanese/Chinese/Korean IME
+int vAutoSwitchByIME = 1; //auto turn off Vietnamese with Japanese IME
+int vAutoRestoreVietnamese = 1; //turn Vietnamese on again when back to ENG / Latin
+int vThemeMode = 0; //0: follow system, 1: light, 2: dark
 
 int vUseGrayIcon = 0;
 int vShowOnStartUp = 0;
@@ -108,6 +113,9 @@ int AppDelegate::run(HINSTANCE hInstance) {
 
 	//init OpenKey Engine
 	OpenKeyManager::initEngine();
+
+	//init modern UI (fonts, light/dark theme)
+	ui::init();
 
 	//create system tray
 	SystemTrayHelper::createSystemTrayIcon(hInstance);
@@ -198,6 +206,8 @@ void AppDelegate::onDefaultConfig() {
 	APP_SET_DATA(vOtherLanguage, 1);
 	APP_SET_DATA(vTempOffOpenKey, 0);
 	APP_SET_DATA(vAutoSwitchByIME, 1);
+	APP_SET_DATA(vThemeMode, 0);
+	APP_SET_DATA(vAutoRestoreVietnamese, 1);
 	APP_SET_DATA(vFixChromiumBrowser, 0);
 
 	if (mainDialog) {
@@ -229,6 +239,14 @@ void AppDelegate::onToggleCheckSpelling() {
 
 void AppDelegate::onToggleUseSmartSwitchKey() {
 	APP_SET_DATA(vUseSmartSwitchKey, vUseSmartSwitchKey ? 0 : 1);
+	if (mainDialog) {
+		mainDialog->fillData();
+	}
+}
+
+void AppDelegate::onToggleAutoSwitchByIME() {
+	APP_SET_DATA(vAutoSwitchByIME, vAutoSwitchByIME ? 0 : 1);
+	OnAutoSwitchByIMEChanged();
 	if (mainDialog) {
 		mainDialog->fillData();
 	}
