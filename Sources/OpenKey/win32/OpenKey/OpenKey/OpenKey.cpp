@@ -24,6 +24,7 @@ redistribute your new version, it MUST be open source.
 #define MASK_NUMLOCK			0x10
 #define MASK_WIN				0x20
 #define MASK_SCROLL				0x40
+#define MODIFIER_MASK			(MASK_SHIFT | MASK_CONTROL | MASK_ALT | MASK_WIN)
 
 #define OTHER_CONTROL_KEY (_flag & MASK_ALT) || (_flag & MASK_CONTROL)
 #define DYNA_DATA(macro, pos) (macro ? pData->macroData[pos] : pData->charData[pos])
@@ -71,7 +72,11 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime);
 
+static void startImeStatusTimer();
+static void stopImeStatusTimer();
+
 void OpenKeyFree() {
+	stopImeStatusTimer();
 	UnhookWindowsHookEx(hMouseHook);
 	UnhookWindowsHookEx(hKeyboardHook);
 	UnhookWinEvent(hSystemEvent);
@@ -109,6 +114,7 @@ void OpenKeyInit() {
 	APP_GET_DATA(vRememberCode, 1);
 	APP_GET_DATA(vOtherLanguage, 1);
 	APP_GET_DATA(vTempOffOpenKey, 0);
+	APP_GET_DATA(vAutoSwitchByIME, 1);
 	APP_GET_DATA(vFixChromiumBrowser, 0);
 
 	//init convert tool
@@ -167,6 +173,9 @@ void OpenKeyInit() {
 	hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyboardHookProcess, hInstance, 0);
 	hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseHookProcess, hInstance, 0);
 	hSystemEvent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, winEventProcCallback, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+
+	//check IME status periodically, so OpenKey can switch V/E right after user changes IME mode
+	startImeStatusTimer();
 }
 
 void saveSmartSwitchKeyData() {
@@ -398,7 +407,136 @@ bool checkHotKey(int hotKeyData, bool checkKeyCode = true) {
 	return true;
 }
 
+/*---------------------------------------------------------------------------
+ Auto turn off Vietnamese when IME is on (Japanese Hiragana/Katakana, Chinese, Korean...)
+ and turn it on again when IME is off (half-width alphanumeric "A", English, Vietnamese...)
+
+ IME status is checked by a timer on the main thread (NOT inside the keyboard hook):
+ asking another process's IME window inside a low level hook may take too long,
+ then Windows will skip/remove the hook silently (hot keys stop working).
+---------------------------------------------------------------------------*/
+#define IME_CHECK_INTERVAL		100	//ms
+#define IME_QUICK_CHECK_DELAY	30	//ms, after user pressed an IME toggle key
+
+static bool _autoOffByIME = false;	//Vietnamese was turned off automatically
+static bool _isImeOn = false;		//cached IME open status, used by keyboard hook
+static int _lastImeOn = -1;			//-1: unknown, force apply on next check
+static UINT_PTR _imeTimer = 0;
+
+/**
+ * IME on (Japanese Hiragana/Katakana...): turn off Vietnamese.
+ * IME off (half-width alphanumeric, English, Vietnamese...): turn on Vietnamese again if it was turned off automatically.
+ */
+static void applyImeStatus(const bool& isImeOn) {
+	if (isImeOn) {
+		if (vLanguage == 1) {
+			vLanguage = 0;
+			_autoOffByIME = true;
+			AppDelegate::getInstance()->onInputMethodChangedFromHotKey(); //update UI, don't save to smart switch key
+			startNewSession();
+		}
+	} else if (_autoOffByIME) {
+		_autoOffByIME = false;
+		if (vLanguage == 0) {
+			vLanguage = 1;
+			AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
+			startNewSession();
+		}
+	}
+}
+
+/**
+ * Ask IME open status of the foreground window. Return false if can not get it.
+ */
+static bool queryImeOpenStatus(bool& isOn) {
+	HWND hWnd = GetForegroundWindow();
+	if (hWnd == NULL)
+		return false;
+
+	//Use the focused window of the foreground thread if possible
+	DWORD threadId = GetWindowThreadProcessId(hWnd, NULL);
+	GUITHREADINFO guiInfo = { sizeof(GUITHREADINFO) };
+	if (GetGUIThreadInfo(threadId, &guiInfo) && guiInfo.hwndFocus != NULL) {
+		hWnd = guiInfo.hwndFocus;
+		threadId = GetWindowThreadProcessId(hWnd, NULL);
+	}
+
+	//Only Japanese/Chinese/Korean keyboard layout has IME mode. With other layouts (ENG, Vietnamese...),
+	//some apps (Chromium browsers: Opera, Chrome, Edge...) still report IME "open status" = ON,
+	//so don't ask the IME in this case.
+	WORD lang = PRIMARYLANGID(LOWORD((DWORD_PTR)GetKeyboardLayout(threadId)));
+	if (lang != LANG_JAPANESE && lang != LANG_CHINESE && lang != LANG_KOREAN) {
+		isOn = false;
+		return true;
+	}
+
+	HWND hIME = ImmGetDefaultIMEWnd(hWnd);
+	if (hIME == NULL) {
+		isOn = false;
+		return true;
+	}
+	DWORD_PTR result = 0;
+	if (!SendMessageTimeout(hIME, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0, SMTO_ABORTIFHUNG, 50, &result))
+		return false;
+	isOn = result != 0;
+	return true;
+}
+
+static void refreshImeStatus() {
+	bool isOn;
+	if (!queryImeOpenStatus(isOn))
+		return;
+	_isImeOn = isOn;
+	if (!vAutoSwitchByIME) {
+		if (_autoOffByIME)
+			applyImeStatus(false); //feature is turned off, restore Vietnamese
+		_lastImeOn = -1;
+		return;
+	}
+	//only apply when IME status changed, so user can still switch V/E manually
+	if (_lastImeOn != (int)isOn) {
+		_lastImeOn = (int)isOn;
+		applyImeStatus(isOn);
+	}
+}
+
+static VOID CALLBACK imeTimerProc(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime) {
+	refreshImeStatus();
+}
+
+static VOID CALLBACK imeQuickTimerProc(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime) {
+	KillTimer(NULL, idEvent);
+	refreshImeStatus();
+}
+
+static void startImeStatusTimer() {
+	if (_imeTimer == 0)
+		_imeTimer = SetTimer(NULL, 0, IME_CHECK_INTERVAL, (TIMERPROC)imeTimerProc);
+}
+
+static void stopImeStatusTimer() {
+	if (_imeTimer != 0) {
+		KillTimer(NULL, _imeTimer);
+		_imeTimer = 0;
+	}
+}
+
+static inline bool isImeToggleKey(const DWORD& vk) {
+	return vk == VK_KANJI || vk == VK_KANA || vk == VK_CONVERT || vk == VK_NONCONVERT ||
+		vk == 0x16 /*VK_IME_ON*/ || vk == 0x1A /*VK_IME_OFF*/ || vk == VK_PROCESSKEY ||
+		(vk >= 0xF0 && vk <= 0xF6) /*OEM keys of Japanese keyboard: Eisu, Hiragana, Hankaku/Zenkaku...*/;
+}
+
+/**
+ * Called when user changes the option in the main dialog
+ */
+void OnAutoSwitchByIMEChanged() {
+	_lastImeOn = -1;
+	refreshImeStatus();
+}
+
 void switchLanguage() {
+	_autoOffByIME = false; //user changed language manually, respect it
 	if (vLanguage == 0)
 		vLanguage = 1;
 	else
@@ -454,6 +592,17 @@ static void handleMacro() {
 	SendKeyCode(_keycode | (_flag & MASK_SHIFT ? CAPS_MASK : 0));
 }
 
+static void syncModifierState() {
+	//Note: in low level hook, the async key state is not updated with the current event yet,
+	//current event is handled by SetModifierMask/UnsetModifierMask after this call.
+	Uint32 flag = _flag & ~MODIFIER_MASK;
+	if (GetAsyncKeyState(VK_SHIFT) & 0x8000) flag |= MASK_SHIFT;
+	if (GetAsyncKeyState(VK_CONTROL) & 0x8000) flag |= MASK_CONTROL;
+	if (GetAsyncKeyState(VK_MENU) & 0x8000) flag |= MASK_ALT;
+	if ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) flag |= MASK_WIN;
+	_flag = flag;
+}
+
 static bool SetModifierMask(const Uint16& vkCode) {
 	// For caps lock case, toggling the flag isn't enough. We need to check the actual state, which should be done before each key press.
 	// Example: the caps lock state can be changed without the key being pressed, or the key toggle is made with admin privilege, making the app not able to detect the change.
@@ -490,20 +639,26 @@ static bool UnsetModifierMask(const Uint16& vkCode) {
 }
 
 LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
+	if (nCode < 0) {
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
 	keyboardData = (KBDLLHOOKSTRUCT *)lParam;
 	//ignore my event
 	if (keyboardData->dwExtraInfo != 0) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
-	
-	//ignore if IME pad is open when typing Japanese/Chinese...
-	HWND hWnd = GetForegroundWindow();
-	HWND hIME = ImmGetDefaultIMEWnd(hWnd);
-	LRESULT isImeON = SendMessage(hIME, WM_IME_CONTROL, IMC_GETOPENSTATUS, 0);
-	if (isImeON) {
-		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+
+	//user may be changing IME mode (Hankaku/Zenkaku key, Alt + backquote, Ctrl + Space...), check IME status soon
+	if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) &&
+		(isImeToggleKey(keyboardData->vkCode) || (_flag & MODIFIER_MASK))) {
+		SetTimer(NULL, 0, IME_QUICK_CHECK_DELAY, (TIMERPROC)imeQuickTimerProc);
 	}
-	
+
+	//Re-sync modifier keys with the real key state before handling this event.
+	//The key up event of a modifier can be lost (Win + L, Ctrl + Alt + Del, UAC dialog, typing in an
+	//admin window...), then a "stuck" modifier makes all hot keys stop working.
+	syncModifierState();
+
 	//check modifier key
 	if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
 		//LOG(L"Key down: %d\n", keyboardData->vkCode);
@@ -535,6 +690,8 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		}
 		_hasJustUsedHotKey = _lastFlag != 0;
 	} else if (_isFlagKey) {
+		if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && (_lastFlag & ~_flag & MODIFIER_MASK))
+			_lastFlag = _flag; //_lastFlag contains a released modifier (lost key up event), reset it
 		if (_lastFlag == 0 || _lastFlag < _flag)
 			_lastFlag = _flag;
 		else if (_lastFlag > _flag) {
@@ -558,6 +715,11 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 			_hasJustUsedHotKey = false;
 		}
 		_keycode = 0;
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
+
+	//IME is on (typing Japanese/Chinese...): let IME handle the key
+	if (_isImeOn) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 
@@ -681,6 +843,8 @@ VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, H
 		vTempOffEngine(false);
 		if (vUseSmartSwitchKey && (_languageTemp & 0x01) != vLanguage) {
 			if (_languageTemp != -1) {
+				_autoOffByIME = false; //app's remembered language takes over
+				_lastImeOn = -1; //re-apply IME status of this app on next check
 				vLanguage = _languageTemp;
 				AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
 			} else {

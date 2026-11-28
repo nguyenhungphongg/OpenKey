@@ -206,7 +206,9 @@ BEGIN
     CONTROL         "Tự ghi nhớ bảng mã theo ứng dụng",IDC_CHECK_SMART_SWITCH_CODE,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,88,130,10
     CONTROL         "Cho phép gõ trong các ngôn ngữ khác",IDC_CHECK_OTHER_LANGUAGES,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,106,204,10
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,106,140,10
+    CONTROL         "Tự tắt/bật tiếng Việt theo bộ gõ Nhật, Trung, Hàn",IDC_CHECK_AUTO_SWITCH_IME,
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,151,106,195,10
     CONTROL         "Tạm tắt OpenKey bằng phím Alt",IDC_CHECK_TEMP_OFF_OPEN_KEY,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,151,88,123,10
 END
@@ -280,7 +282,7 @@ BEGIN
     LTEXT           "Mai Vũ Tuyên © 2019 - ",IDC_STATIC_APP_SUB_TITLE6,39,94,78,8
     CONTROL         "<a>maivutuyen.91@gmail.com</a>",IDC_SYSLINK_AUTHOR_EMAIL,
                     "SysLink",WS_TABSTOP,117,94,101,10
-    LTEXT           "Phien ban",IDC_STATIC_APP_VERSION_INFO,39,50,227,8
+    LTEXT           "Phien ban",IDC_STATIC_APP_VERSION_INFO,39,50,245,8
     PUSHBUTTON      "Mã nguồn...",IDC_BUTTON_GO_SOURCE_CODE,226,91,50,14
 END
 
@@ -492,6 +494,8 @@ STRINGTABLE
 BEGIN
     IDS_STRING_OTHER_LANGUAGES 
                             "Cho phép gõ tiếng Việt với các ngôn ngữ ngoài tiếng Anh"
+    IDS_STRING_AUTO_SWITCH_IME 
+                            "Khi bạn chuyển sang bộ gõ tiếng Nhật (Hiragana, Katakana), tiếng Trung, tiếng Hàn..., OpenKey sẽ tự động chuyển sang chế độ tiếng Anh (E). Khi trở về chế độ chữ Latinh (A), tiếng Anh hoặc tiếng Việt, OpenKey sẽ tự động bật lại tiếng Việt (V)."
 END
 
 STRINGTABLE

@@ -40,6 +40,7 @@ int vQuickEndConsonant = 0;
 int vOtherLanguage = 1;
 int vRememberCode = 1;
 int vTempOffOpenKey = 0;
+int vAutoSwitchByIME = 1; //auto turn off/on Vietnamese with Japanese/Chinese/Korean IME
 
 int vUseGrayIcon = 0;
 int vShowOnStartUp = 0;
@@ -196,6 +197,7 @@ void AppDelegate::onDefaultConfig() {
 	APP_SET_DATA(vRememberCode, 1);
 	APP_SET_DATA(vOtherLanguage, 1);
 	APP_SET_DATA(vTempOffOpenKey, 0);
+	APP_SET_DATA(vAutoSwitchByIME, 1);
 	APP_SET_DATA(vFixChromiumBrowser, 0);
 
 	if (mainDialog) {
