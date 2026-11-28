@@ -16,6 +16,8 @@ redistribute your new version, it MUST be open source.
 #include <Shlobj.h>
 #include <Uxtheme.h>
 
+extern void OnAutoSwitchByIMEChanged();
+
 #pragma comment(lib, "UxTheme.lib")
 
 static Uint16 _lastKeyCode;
@@ -37,6 +39,7 @@ void MainControlDialog::initDialog() {
     TCHAR titleBuffer[256];
     LoadString(hIns, IDS_MAIN_DIALOG_TITLE, title, 256);
     wsprintfW(titleBuffer, title, OpenKeyHelper::getVersionString().c_str());
+    wcscat_s(titleBuffer, 256, L" - Bản của Nguyễn Hùng Phong");
     SetWindowText(hDlg, titleBuffer);
 
     //input type
@@ -146,6 +149,9 @@ void MainControlDialog::initDialog() {
 
     checkTempOffOpenKey = GetDlgItem(hTabPage1, IDC_CHECK_TEMP_OFF_OPEN_KEY);
     createToolTip(checkTempOffOpenKey, IDS_STRING_TEMP_OFF_OPENKEY);
+
+    checkAutoSwitchByIME = GetDlgItem(hTabPage1, IDC_CHECK_AUTO_SWITCH_IME);
+    createToolTip(checkAutoSwitchByIME, IDS_STRING_AUTO_SWITCH_IME);
 
     /*------------end tab 1----------------*/
 
@@ -351,6 +357,7 @@ void MainControlDialog::fillData() {
     SendMessage(checkRememberTableCode, BM_SETCHECK, vRememberCode ? 1 : 0, 0);
     SendMessage(checkAllowOtherLanguages, BM_SETCHECK, vOtherLanguage ? 1 : 0, 0);
     SendMessage(checkTempOffOpenKey, BM_SETCHECK, vTempOffOpenKey ? 1 : 0, 0);
+    SendMessage(checkAutoSwitchByIME, BM_SETCHECK, vAutoSwitchByIME ? 1 : 0, 0);
 
     SendMessage(checkSmartSwitchKey, BM_SETCHECK, vUseSmartSwitchKey ? 1 : 0, 0);
     SendMessage(checkCapsFirstChar, BM_SETCHECK, vUpperCaseFirstChar ? 1 : 0, 0);
@@ -373,7 +380,7 @@ void MainControlDialog::fillData() {
 
     //tab info
     wchar_t buffer[256];
-    wsprintfW(buffer, _T("Phiên bản %s cho Windows - Ngày cập nhật: %s"), OpenKeyHelper::getVersionString().c_str(), _T(__DATE__));
+    wsprintfW(buffer, _T("Phiên bản %s - Tùy chỉnh bởi Nguyễn Hùng Phong - Cập nhật: %s"), OpenKeyHelper::getVersionString().c_str(), _T(__DATE__));
     SendDlgItemMessage(hTabPage4, IDC_STATIC_APP_VERSION_INFO, WM_SETTEXT, 0, LPARAM(buffer));
 }
 
@@ -556,6 +563,11 @@ void MainControlDialog::onCheckboxClicked(const HWND& hWnd) {
     else if (hWnd == checkTempOffOpenKey) {
         val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
         APP_SET_DATA(vTempOffOpenKey, val ? 1 : 0);
+    }
+    else if (hWnd == checkAutoSwitchByIME) {
+        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
+        APP_SET_DATA(vAutoSwitchByIME, val ? 1 : 0);
+        OnAutoSwitchByIMEChanged();
     }
     else if (hWnd == checkFixChromium) {
         val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
