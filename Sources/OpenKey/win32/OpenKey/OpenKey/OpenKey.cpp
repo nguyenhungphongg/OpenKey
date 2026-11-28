@@ -115,6 +115,8 @@ void OpenKeyInit() {
 	APP_GET_DATA(vOtherLanguage, 1);
 	APP_GET_DATA(vTempOffOpenKey, 0);
 	APP_GET_DATA(vAutoSwitchByIME, 1);
+	APP_GET_DATA(vThemeMode, 0);
+	APP_GET_DATA(vAutoRestoreVietnamese, 1);
 	APP_GET_DATA(vFixChromiumBrowser, 0);
 
 	//init convert tool
@@ -408,7 +410,7 @@ bool checkHotKey(int hotKeyData, bool checkKeyCode = true) {
 }
 
 /*---------------------------------------------------------------------------
- Auto turn off Vietnamese when IME is on (Japanese Hiragana/Katakana, Chinese, Korean...)
+ Auto turn off Vietnamese when Japanese IME is on (Hiragana/Katakana)
  and turn it on again when IME is off (half-width alphanumeric "A", English, Vietnamese...)
 
  IME status is checked by a timer on the main thread (NOT inside the keyboard hook):
@@ -425,7 +427,8 @@ static UINT_PTR _imeTimer = 0;
 
 /**
  * IME on (Japanese Hiragana/Katakana...): turn off Vietnamese.
- * IME off (half-width alphanumeric, English, Vietnamese...): turn on Vietnamese again if it was turned off automatically.
+ * IME off (half-width alphanumeric, English, Vietnamese...): turn on Vietnamese again if it was turned off automatically
+ * and vAutoRestoreVietnamese is on.
  */
 static void applyImeStatus(const bool& isImeOn) {
 	if (isImeOn) {
@@ -437,7 +440,7 @@ static void applyImeStatus(const bool& isImeOn) {
 		}
 	} else if (_autoOffByIME) {
 		_autoOffByIME = false;
-		if (vLanguage == 0) {
+		if (vAutoRestoreVietnamese && vLanguage == 0) {
 			vLanguage = 1;
 			AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
 			startNewSession();
@@ -461,11 +464,11 @@ static bool queryImeOpenStatus(bool& isOn) {
 		threadId = GetWindowThreadProcessId(hWnd, NULL);
 	}
 
-	//Only Japanese/Chinese/Korean keyboard layout has IME mode. With other layouts (ENG, Vietnamese...),
+	//Only Japanese keyboard layout is supported. With other layouts (ENG, Vietnamese...),
 	//some apps (Chromium browsers: Opera, Chrome, Edge...) still report IME "open status" = ON,
 	//so don't ask the IME in this case.
 	WORD lang = PRIMARYLANGID(LOWORD((DWORD_PTR)GetKeyboardLayout(threadId)));
-	if (lang != LANG_JAPANESE && lang != LANG_CHINESE && lang != LANG_KOREAN) {
+	if (lang != LANG_JAPANESE) {
 		isOn = false;
 		return true;
 	}
@@ -718,7 +721,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 
-	//IME is on (typing Japanese/Chinese...): let IME handle the key
+	//Japanese IME is on: let IME handle the key
 	if (_isImeOn) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}

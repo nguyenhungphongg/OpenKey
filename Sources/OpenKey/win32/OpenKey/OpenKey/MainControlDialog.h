@@ -1,4 +1,4 @@
-/*----------------------------------------------------------
+﻿/*----------------------------------------------------------
 OpenKey - The Cross platform Open source Vietnamese Keyboard application.
 
 Copyright (C) 2019 Mai Vu Tuyen
@@ -12,40 +12,34 @@ You can fork, modify, improve this program. If you
 redistribute your new version, it MUST be open source.
 -----------------------------------------------------------*/
 #pragma once
-#include "BaseDialog.h"
+#include "ModernWindow.h"
 
-class MainControlDialog : public BaseDialog {
+#define MAIN_PAGE_COUNT 5
+#define PAGE_IME 2
+
+/**
+ * Main settings window: sidebar navigation (Windows 11 style) + setting cards
+ */
+class MainControlDialog : public ui::ModernWindow {
 private:
-	HWND hTab, hTabPage1, hTabPage2, hTabPage3, hTabPage4;
-	HWND comboBoxInputType;
-	HWND comboBoxTableCode;
-	HWND checkCtrl, checkAlt, checkWin, checkShift, textSwitchKey, checkBeep;
-	HWND checkVietnamese, checkEnglish;
-	HWND checkModernOrthorgraphy, checkFixRecommendBrowser, checkShowOnStartup, checkRunWithWindows,
-		checkSpelling, checkRestoreIfWrongSpelling, checkUseClipboard, checkModernIcon,
-		checkAllowZWJF, checkTempOffSpelling, checkQuickStartConsonant, checkQuickEndConsonant;
-	HWND checkSmartSwitchKey, checkCapsFirstChar, checkQuickTelex, checkUseMacro, checkUseMacroInEnglish;
-	HWND checkCreateDesktopShortcut, checkCheckNewVersion, checkRunAsAdmin, checkSupportMetroApp, checkMacroAutoCaps;
-	HWND checkFixChromium, checkRememberTableCode, checkTempOffOpenKey, checkAllowOtherLanguages, checkAutoSwitchByIME;
-	HWND hUpdateButton;
+	vector<ui::ItemPtr> pages[MAIN_PAGE_COUNT];
+	int currentPage = 0;
+	int navHover = -1;
+	RECT navRects[MAIN_PAGE_COUNT + 1];	//last one: exit
 private:
-	void initDialog();
-	void onComboBoxSelected(const HWND& hCombobox, const int& comboboxId);
-	void onCheckboxClicked(const HWND& hWnd);
-	void onCharacter(const HWND& hWnd, const UINT16& keyCode);
-	void setSwitchKeyText(const HWND& hWnd, const UINT16 & keyCode);
-	void onTabIndexChanged();
-	void onUpdateButton();
+	void buildPages();
+	vector<ui::ItemPtr> buildImePage();
+	void selectPage(const int& index);
+	int navHitTest(const POINT& pt);
 	void requestRestartAsAdmin();
 protected:
-	INT_PTR eventProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
-	static INT_PTR CALLBACK tabPageEventProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+	void onCreate() override;
+	void layout() override;
+	void paintBackground(HDC hdc, Gdiplus::Graphics& g) override;
+	bool onClickBackground(const POINT& pt) override;
+	void onMouseMoveBackground(const POINT& pt) override;
+	LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool& handled) override;
 public:
 	MainControlDialog(const HINSTANCE& hInstance, const int& resourceId);
 	virtual ~MainControlDialog();
-	virtual void fillData() override;
-	void setSwitchKey(const unsigned short& code);
-
-	friend INT_PTR CALLBACK tabPageEventProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 };
-

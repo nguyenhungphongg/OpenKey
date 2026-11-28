@@ -14,651 +14,361 @@ redistribute your new version, it MUST be open source.
 #include "MainControlDialog.h"
 #include "AppDelegate.h"
 #include <Shlobj.h>
-#include <Uxtheme.h>
+#include <windowsx.h>
+
+using namespace ui;
+using namespace Gdiplus;
 
 extern void OnAutoSwitchByIMEChanged();
+extern int vThemeMode;
 
-#pragma comment(lib, "UxTheme.lib")
+#define SIDEBAR_W	248
+#define HEADER_H	84
+#define NAV_H		40
 
-static Uint16 _lastKeyCode;
+//getter / setter helpers for simple on/off settings
+#define GET_BOOL_OPT(VAR) []() { return VAR ? 1 : 0; }
+#define SET_BOOL_OPT(VAR, ...) [](int v) { APP_SET_DATA(VAR, v ? 1 : 0); __VA_ARGS__; SystemTrayHelper::updateData(); }
+
+static LPCWSTR PAGE_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Gõ tắt & công cụ", L"Tiếng Nhật", L"Hệ thống", L"Giới thiệu" };
+static LPCWSTR NAV_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Gõ tắt & công cụ", L"Tiếng Nhật", L"Hệ thống", L"Giới thiệu" };
+static LPCWSTR NAV_ICONS[MAIN_PAGE_COUNT] = { ICON_KEYBOARD, ICON_LIGHTNING, ICON_GLOBE, ICON_SETTINGS, ICON_INFO };
+
+static void saveSmartSwitchStatus() {
+	if (vUseSmartSwitchKey) {
+		setAppInputMethodStatus(OpenKeyHelper::getFrontMostAppExecuteName(), vLanguage | (vCodeTable << 1));
+		saveSmartSwitchKeyData();
+	}
+}
 
 MainControlDialog::MainControlDialog(const HINSTANCE& hInstance, const int& resourceId)
-    : BaseDialog(hInstance, resourceId) {
+	: ModernWindow(hInstance, L"", 900, 640, true) {
+	TCHAR title[256], titleBuffer[256];
+	LoadString(hInstance, IDS_MAIN_DIALOG_TITLE, title, 256);
+	wsprintfW(titleBuffer, title, OpenKeyHelper::getVersionString().c_str());
+	wcscat_s(titleBuffer, 256, L" - Bản của Nguyễn Hùng Phong");
+	windowTitle = titleBuffer;
+	minW = 720;
+	minH = 480;
+	memset(navRects, 0, sizeof(navRects));
 }
 
 MainControlDialog::~MainControlDialog() {
 }
 
-void MainControlDialog::initDialog() {
-    HINSTANCE hIns = GetModuleHandleW(NULL);
-    //dialog icon
-    SET_DIALOG_ICON(IDI_APP_ICON);
-
-    //set title version
-    TCHAR title[256];
-    TCHAR titleBuffer[256];
-    LoadString(hIns, IDS_MAIN_DIALOG_TITLE, title, 256);
-    wsprintfW(titleBuffer, title, OpenKeyHelper::getVersionString().c_str());
-    wcscat_s(titleBuffer, 256, L" - Bản của Nguyễn Hùng Phong");
-    SetWindowText(hDlg, titleBuffer);
-
-    //input type
-    comboBoxInputType = GetDlgItem(hDlg, IDC_COMBO_INPUT_TYPE);
-    vector<LPCTSTR>& inputType = OpenKeyManager::getInputType();
-    for (int i = 0; i < inputType.size(); i++) {
-        SendMessage(comboBoxInputType, CB_ADDSTRING, i, reinterpret_cast<LPARAM>(inputType[i]));
-    }
-    createToolTip(comboBoxInputType, IDS_STRING_INPUT);
-
-    //code table
-    comboBoxTableCode = GetDlgItem(hDlg, IDC_COMBO_TABLE_CODE);
-    vector<LPCTSTR>& tableCode = OpenKeyManager::getTableCode();
-    for (int i = 0; i < tableCode.size(); i++) {
-        SendMessage(comboBoxTableCode, CB_ADDSTRING, i, reinterpret_cast<LPARAM>(tableCode[i]));
-    }
-    createToolTip(comboBoxTableCode, IDS_STRING_CODE);
-
-    //init tabview
-    hTab = GetDlgItem(hDlg, IDC_TAB_CONTROL);
-    TCITEM tci = { 0 };
-    tci.mask = TCIF_TEXT;
-    tci.pszText = (LPWSTR)_T("Bộ gõ");
-    TabCtrl_InsertItem(hTab, 0, &tci);
-    tci.pszText = (LPWSTR)_T("Gõ tắt");
-    TabCtrl_InsertItem(hTab, 1, &tci);
-    tci.pszText = (LPWSTR)_T("Hệ thống");
-    TabCtrl_InsertItem(hTab, 2, &tci);
-    tci.pszText = (LPWSTR)_T("Thông tin");
-    TabCtrl_InsertItem(hTab, 3, &tci);
-    RECT r;
-    TabCtrl_GetItemRect(hTab, 0, &r);
-    TabCtrl_SetItemSize(hTab, r.right - r.left, (r.bottom - r.top) * 1.428f);
-
-    //create tab page
-    hTabPage1 = CreateDialogParam(hIns, MAKEINTRESOURCE(IDD_DIALOG_TAB_GENERAL), hDlg, tabPageEventProc, (LPARAM)this);
-    hTabPage2 = CreateDialogParam(hIns, MAKEINTRESOURCE(IDD_DIALOG_TAB_MACRO), hDlg, tabPageEventProc, (LPARAM)this);
-    hTabPage3 = CreateDialogParam(hIns, MAKEINTRESOURCE(IDD_DIALOG_TAB_SYSTEM), hDlg, tabPageEventProc, (LPARAM)this);
-    hTabPage4 = CreateDialogParam(hIns, MAKEINTRESOURCE(IDD_DIALOG_TAB_INFO), hDlg, tabPageEventProc, (LPARAM)this);
-    RECT rc;//find tab control's rectangle
-    GetWindowRect(hTab, &rc);
-    POINT offset = { 0 };
-    ScreenToClient(hDlg, &offset);
-    OffsetRect(&rc, offset.x, offset.y); //convert to client coordinates
-    rc.top += (LONG)((r.bottom - r.top) * 1.428f);
-    SetWindowPos(hTabPage1, 0, rc.left + 1, rc.top + 3, rc.right - rc.left - 5, rc.bottom - rc.top - 5, SWP_HIDEWINDOW);
-    SetWindowPos(hTabPage2, 0, rc.left + 1, rc.top + 3, rc.right - rc.left - 5, rc.bottom - rc.top - 6, SWP_HIDEWINDOW);
-    SetWindowPos(hTabPage3, 0, rc.left + 1, rc.top + 3, rc.right - rc.left - 5, rc.bottom - rc.top - 6, SWP_HIDEWINDOW);
-    SetWindowPos(hTabPage4, 0, rc.left + 1, rc.top + 3, rc.right - rc.left - 5, rc.bottom - rc.top - 6, SWP_HIDEWINDOW);
-    onTabIndexChanged();
-
-    checkCtrl = GetDlgItem(hDlg, IDC_CHECK_SWITCH_KEY_CTRL);
-    createToolTip(checkCtrl, IDS_STRING_CTRL);
-
-    checkAlt = GetDlgItem(hDlg, IDC_CHECK_SWITCH_KEY_ALT);
-    createToolTip(checkAlt, IDS_STRING_ALT);
-
-    checkWin = GetDlgItem(hDlg, IDC_CHECK_SWITCH_KEY_WIN);
-    createToolTip(checkWin, IDS_STRING_WIN);
-
-    checkShift = GetDlgItem(hDlg, IDC_CHECK_SWITCH_KEY_SHIFT);
-    createToolTip(checkShift, IDS_STRING_SHIFT);
-
-    textSwitchKey = GetDlgItem(hDlg, IDC_SWITCH_KEY_KEY);
-    createToolTip(textSwitchKey, IDS_STRING_SWITCH_KEY);
-
-    checkBeep = GetDlgItem(hDlg, IDC_CHECK_SWITCH_KEY_BEEP);
-    createToolTip(checkBeep, IDS_STRING_BEEP);
-
-    checkVietnamese = GetDlgItem(hDlg, IDC_RADIO_METHOD_VIETNAMESE);
-    createToolTip(checkVietnamese, IDS_STRING_VIET);
-
-    checkEnglish = GetDlgItem(hDlg, IDC_RADIO_METHOD_ENGLISH);
-    createToolTip(checkEnglish, IDS_STRING_ENG);
-
-    /*--------end common---------*/
-
-    checkModernOrthorgraphy = GetDlgItem(hTabPage1, IDC_CHECK_MODERN_ORTHORGRAPHY);
-    createToolTip(checkModernOrthorgraphy, IDS_STRING_MORDEN_ORTHORGRAPHY);
-
-    checkFixRecommendBrowser = GetDlgItem(hTabPage1, IDC_CHECK_FIX_RECOMMEND_BROWSER);
-    createToolTip(checkFixRecommendBrowser, IDS_STRING_FIX_BROWSER);
-
-    checkSpelling = GetDlgItem(hTabPage1, IDC_CHECK_SPELLING);
-    createToolTip(checkSpelling, IDS_STRING_SPELLING_CHECK);
-
-    checkRestoreIfWrongSpelling = GetDlgItem(hTabPage1, IDC_CHECK_RESTORE_IF_WRONG_SPELLING);
-    createToolTip(checkRestoreIfWrongSpelling, IDS_STRING_RESTORE_IF_WRONG_SPELLING);
-
-    checkAllowZWJF = GetDlgItem(hTabPage1, IDC_CHECK_ALLOW_ZJWF);
-    createToolTip(checkAllowZWJF, IDS_STRING_ALLOW_ZWFJ);
-
-    checkTempOffSpelling = GetDlgItem(hTabPage1, IDC_CHECK_TEMP_OFF_SPELLING);
-    createToolTip(checkTempOffSpelling, IDS_STRING_TEMP_OFF_SPELLING);
-
-    checkSmartSwitchKey = GetDlgItem(hTabPage1, IDC_CHECK_SMART_SWITCH_KEY);
-    createToolTip(checkSmartSwitchKey, IDS_STRING_SMART_SWITCH_KEY);
-
-    checkCapsFirstChar = GetDlgItem(hTabPage1, IDC_CHECK_CAPS_FIRST_CHAR);
-    createToolTip(checkCapsFirstChar, IDS_STRING_CAPS_FIRST_CHAR);
-
-    checkRememberTableCode = GetDlgItem(hTabPage1, IDC_CHECK_SMART_SWITCH_CODE);
-    createToolTip(checkRememberTableCode, IDS_STRING_REMEMBER_TABLE_CODE);
-
-    checkAllowOtherLanguages = GetDlgItem(hTabPage1, IDC_CHECK_OTHER_LANGUAGES);
-    createToolTip(checkAllowOtherLanguages, IDS_STRING_OTHER_LANGUAGES);
-
-    checkTempOffOpenKey = GetDlgItem(hTabPage1, IDC_CHECK_TEMP_OFF_OPEN_KEY);
-    createToolTip(checkTempOffOpenKey, IDS_STRING_TEMP_OFF_OPENKEY);
-
-    checkAutoSwitchByIME = GetDlgItem(hTabPage1, IDC_CHECK_AUTO_SWITCH_IME);
-    createToolTip(checkAutoSwitchByIME, IDS_STRING_AUTO_SWITCH_IME);
-
-    /*------------end tab 1----------------*/
-
-    checkQuickStartConsonant = GetDlgItem(hTabPage2, IDC_CHECK_QUICK_START_CONSONANT);
-    createToolTip(checkQuickStartConsonant, IDS_STRING_START_CONSONANT);
-
-    checkQuickEndConsonant = GetDlgItem(hTabPage2, IDC_CHECK_QUICK_END_CONSONANT);
-    createToolTip(checkQuickEndConsonant, IDS_STRING_END_CONSONANT);
-
-    checkQuickTelex = GetDlgItem(hTabPage2, IDC_CHECK_QUICK_TELEX);
-    createToolTip(checkQuickTelex, IDS_STRING_QUICK_TELEX);
-
-    checkUseMacro = GetDlgItem(hTabPage2, IDC_CHECK_USE_MACRO);
-    createToolTip(checkUseMacro, IDS_STRING_MACRO);
-
-    checkUseMacroInEnglish = GetDlgItem(hTabPage2, IDC_CHECK_USE_MACRO_IN_ENGLISH);
-    createToolTip(checkUseMacroInEnglish, IDS_STRING_MACRO_IN_ENG);
-
-    checkMacroAutoCaps = GetDlgItem(hTabPage2, IDC_CHECK_AUTO_CAPS);
-    createToolTip(checkMacroAutoCaps, IDS_STRING_MACRO_AUTO_CAP);
-
-    hUpdateButton = GetDlgItem(hDlg, IDC_BUTTON_CHECK_UPDATE);
-
-    /*------------end tab 2----------------*/
-
-    checkModernIcon = GetDlgItem(hTabPage3, IDC_CHECK_MODERN_ICON);
-    createToolTip(checkModernIcon, IDS_STRING_MODERN_ICON);
-
-    checkShowOnStartup = GetDlgItem(hTabPage3, IDC_CHECK_SHOW_ON_STARTUP);
-    createToolTip(checkShowOnStartup, IDS_STRING_SHOW_ON_STARTUP);
-
-    checkRunWithWindows = GetDlgItem(hTabPage3, IDC_CHECK_RUN_WITH_WINDOWS);
-    createToolTip(checkRunWithWindows, IDS_STRING_RUN_ON_STARTUP);
-
-    checkCreateDesktopShortcut = GetDlgItem(hTabPage3, IDC_CHECK_CHECK_CREATE_SHORTCUT);
-    createToolTip(checkCreateDesktopShortcut, IDS_STRING_CREATE_DESKTOP);
-
-    checkRunAsAdmin = GetDlgItem(hTabPage3, IDC_CHECK_RUN_AS_ADMIN);
-    createToolTip(checkRunAsAdmin, IDS_STRING_RUN_AS_ADMIN);
-
-    checkCheckNewVersion = GetDlgItem(hTabPage3, IDC_CHECK_CHECK_UPDATE);
-    createToolTip(checkCheckNewVersion, IDS_STRING_CHECK_UPDATE);
-
-    checkSupportMetroApp = GetDlgItem(hTabPage3, IDC_CHECK_SUPPORT_METRO_APP);
-    createToolTip(checkSupportMetroApp, IDS_STRING_SUPPORT_METRO);
-
-    checkUseClipboard = GetDlgItem(hTabPage3, IDC_CHECK_USE_CLIPBOARD);
-    createToolTip(checkUseClipboard, IDS_STRING_USE_CLIPBOARD);
-
-    checkFixChromium = GetDlgItem(hTabPage3, IDC_CHECK_FIX_CHROMIUM);
-    createToolTip(checkFixChromium, IDS_STRING_FIX_CHROMIUM);
-
-    /*------------end tab 3----------------*/
-
-    SendDlgItemMessage(hDlg, IDBUTTON_OK, BM_SETIMAGE, IMAGE_ICON, (LPARAM)LoadIcon(hIns, MAKEINTRESOURCEW(IDI_ICON_OK_BUTTON)));
-    SendDlgItemMessage(hDlg, ID_BTN_DEFAULT, BM_SETIMAGE, IMAGE_ICON, (LPARAM)LoadIcon(hIns, MAKEINTRESOURCEW(IDI_ICON_DEFAULT_BUTTON)));
-    SendDlgItemMessage(hDlg, IDBUTTON_EXIT, BM_SETIMAGE, IMAGE_ICON, (LPARAM)LoadIcon(hIns, MAKEINTRESOURCEW(IDI_ICON_EXIT_BUTTON)));
-    fillData();
+void MainControlDialog::onCreate() {
+	buildPages();
+	selectPage(0);
 }
 
-INT_PTR MainControlDialog::eventProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-    switch (uMsg) {
-    case WM_INITDIALOG:
-        this->hDlg = hDlg;
-        initDialog();
-        return TRUE;
-    case WM_COMMAND: {
-        int wmId = LOWORD(wParam);
-        switch (wmId) {
-        case IDBUTTON_OK:
-            AppDelegate::getInstance()->closeDialog(this);
-            break;
-        case IDBUTTON_EXIT:
-            AppDelegate::getInstance()->onOpenKeyExit();
-            break;
-        case ID_BTN_DEFAULT: {
-            int msgboxID = MessageBox(
-                hDlg,
-                _T("Bạn có chắc chắn muốn thiết lập lại cài đặt gốc?"),
-                _T("OpenKey"),
-                MB_ICONEXCLAMATION | MB_YESNO
-            );
-            if (msgboxID == IDYES) {
-                AppDelegate::getInstance()->onDefaultConfig();
-            }
-            break;
-        }
-        case IDC_BUTTON_MACRO_TABLE:
-            AppDelegate::getInstance()->onMacroTable();
-            break;
-        case IDC_BUTTON_CHECK_UPDATE:
-            onUpdateButton();
-            break;
-        case IDC_BUTTON_GO_SOURCE_CODE:
-            ShellExecute(NULL, _T("open"), _T("https://github.com/tuyenvm/OpenKey"), NULL, NULL, SW_SHOWNORMAL);
-            break;
-        default:
-            if (HIWORD(wParam) == CBN_SELCHANGE) {
-                this->onComboBoxSelected((HWND)lParam, LOWORD(wParam));
-            }
-            else if (HIWORD(wParam) == BN_CLICKED) {
-                this->onCheckboxClicked((HWND)lParam);
-            }
-            else if (HIWORD(wParam) == EN_CHANGE) {
-                _lastKeyCode = OpenKeyManager::_lastKeyCode;
-                if (_lastKeyCode > 0) {
-                    OpenKeyManager::_lastKeyCode = 0;
-                    this->onCharacter((HWND)lParam, _lastKeyCode);
-                }
-            }
-            break;
-        }
-        break;
-    }
-    case WM_NOTIFY: {
-        switch (((LPNMHDR)lParam)->code) {
-        case TCN_SELCHANGE:
-            onTabIndexChanged();
-            break;
-        case NM_CLICK:
-        case NM_RETURN: {
-            PNMLINK link = (PNMLINK)lParam;
-            if (link->hdr.idFrom == IDC_SYSLINK_HOME_PAGE)
-                ShellExecute(NULL, _T("open"), _T("http://open-key.org"), NULL, NULL, SW_SHOWNORMAL);
-            else if (link->hdr.idFrom == IDC_SYSLINK_FANPAGE)
-                ShellExecute(NULL, _T("open"), _T("https://www.facebook.com/OpenKeyVN"), NULL, NULL, SW_SHOWNORMAL);
-            else if (link->hdr.idFrom == IDC_SYSLINK_AUTHOR_EMAIL)
-                ShellExecute(NULL, _T("open"), _T("mailto:maivutuyen.91@gmail.com"), NULL, NULL, SW_SHOWNORMAL);
-            break;
-        }
-        }
-        break;
-    }
-    }
+void MainControlDialog::buildPages() {
+	HWND* owner = &hDlg;
 
-    return FALSE;
+	/*------------------- page 1: input -------------------*/
+	vector<wstring> inputTypes, tableCodes;
+	for (LPCTSTR s : OpenKeyManager::getInputType()) inputTypes.push_back(s);
+	for (LPCTSTR s : OpenKeyManager::getTableCode()) tableCodes.push_back(s);
+
+	vector<ItemPtr>& p1 = pages[0];
+	p1.push_back(segment(ICON_GLOBE, L"Chế độ gõ",
+		L"Bấm vào biểu tượng V/E dưới khay hệ thống hoặc dùng phím chuyển bên dưới để đổi nhanh",
+		{ L"Tiếng Việt", L"Tiếng Anh" },
+		[]() { return vLanguage ? 0 : 1; },
+		[](int i) {
+			APP_SET_DATA(vLanguage, i == 0 ? 1 : 0);
+			saveSmartSwitchStatus();
+			SystemTrayHelper::updateData();
+		}));
+	p1.push_back(dropdown(ICON_KEYBOARD, L"Kiểu gõ", L"Cách gõ dấu quen thuộc của bạn", inputTypes,
+		[]() { return vInputType; },
+		[](int i) { APP_SET_DATA(vInputType, i); SystemTrayHelper::updateData(); }));
+	p1.push_back(dropdown(ICON_FONT, L"Bảng mã", L"Bảng mã ký tự khi gõ, thông thường hãy dùng Unicode", tableCodes,
+		[]() { return vCodeTable; },
+		[](int i) {
+			APP_SET_DATA(vCodeTable, i);
+			if (vRememberCode) {
+				setAppInputMethodStatus(OpenKeyHelper::getFrontMostAppExecuteName(), vLanguage | (vCodeTable << 1));
+				saveSmartSwitchKeyData();
+			}
+			SystemTrayHelper::updateData();
+		}));
+	p1.push_back(hotkey(ICON_KEY, L"Phím chuyển Việt / Anh",
+		L"Chọn các phím bổ trợ và một phím bất kỳ. Bấm vào ô phím rồi nhấn phím muốn dùng, Backspace để xoá.",
+		&vSwitchKeyStatus, true,
+		[]() { APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus); }));
+
+	p1.push_back(section(L"Chính tả"));
+	p1.push_back(toggle(ICON_SPELL, L"Kiểm tra chính tả",
+		L"Hạn chế gõ sai từ, giúp gõ tiếng Anh dễ hơn khi đang bật tiếng Việt",
+		GET_BOOL_OPT(vCheckSpelling), SET_BOOL_OPT(vCheckSpelling, vSetCheckSpelling())));
+	p1.push_back(toggle(L"", L"Tự khôi phục phím với từ sai",
+		L"Từ nào sai tiếng Việt thì trả lại đúng các phím đã gõ",
+		GET_BOOL_OPT(vRestoreIfWrongSpelling), SET_BOOL_OPT(vRestoreIfWrongSpelling), []() { return vCheckSpelling != 0; }));
+	p1.push_back(toggle(L"", L"Cho phép \"z w j f\" làm phụ âm đầu",
+		L"Vẫn dùng được các chữ z, w, j, f làm phụ âm khi bật kiểm tra chính tả",
+		GET_BOOL_OPT(vAllowConsonantZFWJ), SET_BOOL_OPT(vAllowConsonantZFWJ), []() { return vCheckSpelling != 0; }));
+	p1.push_back(toggle(L"", L"Tạm tắt chính tả bằng phím Ctrl",
+		L"Bấm Ctrl để gõ các từ như Đắk Lắk, Krông... Chính tả tự bật lại ở từ tiếp theo",
+		GET_BOOL_OPT(vTempOffSpelling), SET_BOOL_OPT(vTempOffSpelling), []() { return vCheckSpelling != 0; }));
+
+	p1.push_back(section(L"Gõ dấu & viết hoa"));
+	p1.push_back(toggle(ICON_EDIT, L"Đặt dấu kiểu mới: oà, uý",
+		L"Tắt để đặt dấu kiểu cũ: òa, úy",
+		GET_BOOL_OPT(vUseModernOrthography), SET_BOOL_OPT(vUseModernOrthography)));
+	p1.push_back(toggle(L"", L"Viết hoa chữ cái đầu câu",
+		L"Tự viết hoa sau dấu chấm câu và khi xuống dòng",
+		GET_BOOL_OPT(vUpperCaseFirstChar), SET_BOOL_OPT(vUpperCaseFirstChar)));
+	p1.push_back(toggle(L"", L"Gõ nhanh",
+		L"cc → ch, gg → gi, kk → kh, nn → ng, qq → qu, pp → ph, tt → th",
+		GET_BOOL_OPT(vQuickTelex), SET_BOOL_OPT(vQuickTelex)));
+	p1.push_back(toggle(L"", L"Gõ tắt phụ âm đầu",
+		L"f → ph, j → gi, w → qu. Ví dụ: fải → phải, jảng → giảng, wên → quên",
+		GET_BOOL_OPT(vQuickStartConsonant), SET_BOOL_OPT(vQuickStartConsonant)));
+	p1.push_back(toggle(L"", L"Gõ tắt phụ âm cuối",
+		L"g → ng, h → nh, k → ch. Ví dụ: trươg → trương, nhah → nhanh, bák → bách",
+		GET_BOOL_OPT(vQuickEndConsonant), SET_BOOL_OPT(vQuickEndConsonant)));
+
+	p1.push_back(section(L"Tự động thông minh"));
+	p1.push_back(toggle(ICON_APPS, L"Loại trừ ứng dụng thông minh",
+		L"Ghi nhớ chế độ Việt/Anh cho từng ứng dụng và tự chuyển khi bạn quay lại ứng dụng đó",
+		GET_BOOL_OPT(vUseSmartSwitchKey), SET_BOOL_OPT(vUseSmartSwitchKey)));
+	p1.push_back(toggle(L"", L"Tự ghi nhớ bảng mã theo ứng dụng",
+		L"Thích hợp cho các ứng dụng kỹ thuật như Photoshop, CAD... dùng bảng mã riêng",
+		GET_BOOL_OPT(vRememberCode), SET_BOOL_OPT(vRememberCode)));
+	p1.push_back(toggle(L"", L"Tạm tắt OpenKey bằng phím Alt",
+		L"Bấm Alt để OpenKey tạm ngừng cho tới khi bạn gõ từ mới",
+		GET_BOOL_OPT(vTempOffOpenKey), SET_BOOL_OPT(vTempOffOpenKey)));
+	p1.push_back(toggle(L"", L"Cho phép gõ trong các ngôn ngữ khác",
+		L"Cho phép gõ tiếng Việt khi dùng bàn phím ngôn ngữ khác ngoài tiếng Anh",
+		GET_BOOL_OPT(vOtherLanguage), SET_BOOL_OPT(vOtherLanguage)));
+
+	/*------------------- page 2: macro & tools -------------------*/
+	vector<ItemPtr>& p2 = pages[1];
+	p2.push_back(section(L"Gõ tắt"));
+	p2.push_back(toggle(ICON_LIGHTNING, L"Cho phép gõ tắt",
+		L"Gõ từ viết tắt rồi nhấn dấu cách để thay bằng nội dung đầy đủ",
+		GET_BOOL_OPT(vUseMacro), SET_BOOL_OPT(vUseMacro)));
+	p2.push_back(toggle(L"", L"Gõ tắt cả khi đang ở chế độ tiếng Anh",
+		L"Vẫn thay thế từ gõ tắt khi đã tắt tiếng Việt",
+		GET_BOOL_OPT(vUseMacroInEnglishMode), SET_BOOL_OPT(vUseMacroInEnglishMode)));
+	p2.push_back(toggle(L"", L"Tự động viết hoa theo từ gõ tắt",
+		L"Ví dụ \"ko\" = \"không\": gõ \"KO\" thành \"KHÔNG\", gõ \"Ko\" thành \"Không\"",
+		GET_BOOL_OPT(vAutoCapsMacro), SET_BOOL_OPT(vAutoCapsMacro)));
+	p2.push_back(button(ICON_EDIT, L"Bảng gõ tắt",
+		L"Thêm, sửa, xoá và nhập/xuất danh sách từ gõ tắt",
+		L"Mở bảng gõ tắt", []() { AppDelegate::getInstance()->onMacroTable(); }, true));
+
+	p2.push_back(section(L"Công cụ"));
+	p2.push_back(button(ICON_SWITCH, L"Công cụ chuyển mã",
+		L"Chuyển văn bản giữa các bảng mã, đổi chữ hoa/thường hoặc bỏ dấu",
+		L"Mở công cụ", []() { AppDelegate::getInstance()->onConvertTool(); }));
+
+	/*------------------- page: IME shortcuts -------------------*/
+	pages[PAGE_IME] = buildImePage();
+
+	/*------------------- page: system -------------------*/
+	vector<ItemPtr>& p3 = pages[3];
+	p3.push_back(section(L"Giao diện"));
+	p3.push_back(segment(ICON_COLOR, L"Chế độ màu", L"Giao diện sáng, tối hoặc tự động theo cài đặt của Windows",
+		{ L"Theo hệ thống", L"Sáng", L"Tối" },
+		[]() { return vThemeMode; },
+		[](int i) { APP_SET_DATA(vThemeMode, i); ui::onThemeSettingChanged(); }));
+	p3.push_back(toggle(L"", L"Biểu tượng khay đơn sắc",
+		L"Biểu tượng V/E đơn giản, hợp với thanh tác vụ Windows 10/11",
+		GET_BOOL_OPT(vUseGrayIcon), SET_BOOL_OPT(vUseGrayIcon)));
+
+	p3.push_back(section(L"Khởi động"));
+	p3.push_back(toggle(ICON_POWER, L"Khởi động cùng Windows", L"Tự chạy OpenKey khi bạn đăng nhập Windows",
+		GET_BOOL_OPT(vRunWithWindows), SET_BOOL_OPT(vRunWithWindows, OpenKeyHelper::registerRunOnStartup(vRunWithWindows))));
+	p3.push_back(toggle(L"", L"Mở bảng điều khiển khi khởi động", L"Hiện cửa sổ này mỗi lần chạy OpenKey",
+		GET_BOOL_OPT(vShowOnStartUp), SET_BOOL_OPT(vShowOnStartUp)));
+	p3.push_back(toggle(L"", L"Tạo biểu tượng trên Desktop", L"Để tìm và mở OpenKey nhanh khi cần",
+		GET_BOOL_OPT(vCreateDesktopShortcut), SET_BOOL_OPT(vCreateDesktopShortcut, if (v) OpenKeyManager::createDesktopShortcut())));
+	p3.push_back(toggle(ICON_SHIELD, L"Chạy với quyền Admin",
+		L"Cần để gõ tiếng Việt trong game hoặc ứng dụng đang chạy quyền Admin. OpenKey sẽ cần khởi động lại.",
+		GET_BOOL_OPT(vRunAsAdmin),
+		[this](int v) { APP_SET_DATA(vRunAsAdmin, v ? 1 : 0); requestRestartAsAdmin(); }));
+
+	p3.push_back(section(L"Cập nhật"));
+	p3.push_back(toggle(ICON_REFRESH, L"Kiểm tra bản mới khi khởi động", L"",
+		GET_BOOL_OPT(vCheckNewVersion), SET_BOOL_OPT(vCheckNewVersion)));
+	wstring versionDesc = L"Phiên bản hiện tại: " + OpenKeyHelper::getVersionString();
+	p3.push_back(button(L"", L"Kiểm tra bản mới", versionDesc, L"Kiểm tra ngay",
+		[owner]() { checkForUpdate(*owner); }));
+
+	p3.push_back(section(L"Tương thích"));
+	p3.push_back(toggle(ICON_TOOL, L"Sửa lỗi gợi ý (trình duyệt, Excel)",
+		L"Sửa lỗi bị đúp chữ trên thanh địa chỉ trình duyệt, Microsoft Excel...",
+		GET_BOOL_OPT(vFixRecommendBrowser), SET_BOOL_OPT(vFixRecommendBrowser)));
+	p3.push_back(toggle(L"", L"Sửa lỗi trên Chromium (thử nghiệm)",
+		L"Sửa lỗi đúp chữ trên Chrome, Brave, Edge. Cần bật \"Sửa lỗi gợi ý\".",
+		GET_BOOL_OPT(vFixChromiumBrowser), SET_BOOL_OPT(vFixChromiumBrowser), []() { return vFixRecommendBrowser != 0; }));
+	p3.push_back(toggle(L"", L"Dùng Clipboard để gửi phím",
+		L"Chỉ bật khi có ứng dụng không gõ được tiếng Việt",
+		[]() { return vSendKeyStepByStep ? 0 : 1; },
+		[](int v) { APP_SET_DATA(vSendKeyStepByStep, v ? 0 : 1); SystemTrayHelper::updateData(); }));
+	p3.push_back(toggle(L"", L"Hỗ trợ ứng dụng Metro",
+		L"Hỗ trợ các ứng dụng Microsoft Store như Messenger, Instagram...",
+		GET_BOOL_OPT(vSupportMetroApp), SET_BOOL_OPT(vSupportMetroApp)));
+
+	p3.push_back(section(L"Khác"));
+	p3.push_back(button(ICON_RESET, L"Khôi phục cài đặt gốc", L"Đưa toàn bộ thiết lập về mặc định", L"Khôi phục",
+		[owner]() {
+			if (MessageBox(*owner, _T("Bạn có chắc chắn muốn thiết lập lại cài đặt gốc?"), _T("OpenKey"),
+				MB_ICONEXCLAMATION | MB_YESNO) == IDYES) {
+				AppDelegate::getInstance()->onDefaultConfig();
+				ui::onThemeSettingChanged();
+			}
+		}));
+	p3.push_back(button(ICON_POWER, L"Tắt OpenKey", L"Thoát hoàn toàn bộ gõ, biểu tượng dưới khay cũng sẽ đóng", L"Tắt OpenKey",
+		[]() { AppDelegate::getInstance()->onOpenKeyExit(); }));
+
+	/*------------------- page: about -------------------*/
+	pages[4] = buildAboutItems(owner);
 }
 
-INT_PTR MainControlDialog::tabPageEventProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-    if (uMsg == WM_INITDIALOG) {
-#ifdef _WIN64
-        SetWindowLongPtr(hDlg, GWLP_USERDATA, lParam);
-#else
-        SetWindowLong(hDlg, GWL_USERDATA, lParam);
-#endif
-        return TRUE;
-    }
-    else if (uMsg == WM_ERASEBKGND) {
-        return TRUE;
-    }
-    else if ((uMsg == WM_CTLCOLORSTATIC || uMsg == WM_CTLCOLORBTN) && IsThemeActive()) {
-        SetBkMode((HDC)wParam, TRANSPARENT);
-        return (LRESULT)GetStockObject(COLOR_WINDOW + 1);
-    }
-    else if (uMsg == WM_PAINT && IsThemeActive()) {
-        PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hDlg, &ps);
-
-        // All painting occurs here, between BeginPaint and EndPaint.
-        FillRect(hdc, &ps.rcPaint, (HBRUSH)(COLOR_WINDOW + 1));
-
-        EndPaint(hDlg, &ps);
-
-        return 0;
-    }
-
-#ifdef _WIN64
-    LONG_PTR attr = GetWindowLongPtr(hDlg, GWLP_USERDATA);
-#else
-    long attr = GetWindowLong(hDlg, GWL_USERDATA);
-#endif
-    if (attr != 0) {
-        return ((MainControlDialog*)attr)->eventProc(hDlg, uMsg, wParam, lParam);
-    }
-    return FALSE;
+vector<ItemPtr> MainControlDialog::buildImePage() {
+	vector<ItemPtr> list;
+	list.push_back(section(L"Tự động chuyển chế độ gõ"));
+	list.push_back(toggle(ICON_GLOBE, L"Tự tắt tiếng Việt khi gõ tiếng Nhật",
+		L"Chuyển sang E ngay khi bạn bật bộ gõ tiếng Nhật (Hiragana, Katakana) để không bị lẫn dấu tiếng Việt",
+		GET_BOOL_OPT(vAutoSwitchByIME), SET_BOOL_OPT(vAutoSwitchByIME, OnAutoSwitchByIMEChanged())));
+	list.push_back(toggle(L"", L"Tự bật lại tiếng Việt khi về ENG",
+		L"Trở lại V khi bạn chuyển về bàn phím ENG, tiếng Việt hoặc chế độ chữ Latinh (A). Tắt nếu bạn muốn tự bật lại tiếng Việt.",
+		GET_BOOL_OPT(vAutoRestoreVietnamese), SET_BOOL_OPT(vAutoRestoreVietnamese),
+		[]() { return vAutoSwitchByIME != 0; }));
+	list.push_back(paragraph(
+		L"OpenKey chỉ tự bật lại tiếng Việt nếu chính nó đã tự tắt trước đó. Nếu bạn tự chuyển Việt/Anh bằng phím tắt "
+		L"hoặc biểu tượng dưới khay, OpenKey sẽ giữ nguyên lựa chọn của bạn."));
+	return list;
 }
 
-void MainControlDialog::fillData() {
-    SendMessage(comboBoxInputType, CB_SETCURSEL, vInputType, 0);
-    SendMessage(comboBoxTableCode, CB_SETCURSEL, vCodeTable, 0);
-
-    SendMessage(checkCtrl, BM_SETCHECK, HAS_CONTROL(vSwitchKeyStatus) ? 1 : 0, 0);
-    SendMessage(checkAlt, BM_SETCHECK, HAS_OPTION(vSwitchKeyStatus) ? 1 : 0, 0);
-    SendMessage(checkWin, BM_SETCHECK, HAS_COMMAND(vSwitchKeyStatus) ? 1 : 0, 0);
-    SendMessage(checkShift, BM_SETCHECK, HAS_SHIFT(vSwitchKeyStatus) ? 1 : 0, 0);
-    setSwitchKeyText(textSwitchKey, (vSwitchKeyStatus >> 24) & 0xFF);
-    SendMessage(checkBeep, BM_SETCHECK, HAS_BEEP(vSwitchKeyStatus) ? 1 : 0, 0);
-
-    SendMessage(checkVietnamese, BM_SETCHECK, vLanguage, 0);
-    SendMessage(checkEnglish, BM_SETCHECK, !vLanguage, 0);
-
-    SendMessage(checkModernOrthorgraphy, BM_SETCHECK, vUseModernOrthography ? 1 : 0, 0);
-    SendMessage(checkFixRecommendBrowser, BM_SETCHECK, vFixRecommendBrowser ? 1 : 0, 0);
-    SendMessage(checkShowOnStartup, BM_SETCHECK, vShowOnStartUp ? 1 : 0, 0);
-    SendMessage(checkRunWithWindows, BM_SETCHECK, vRunWithWindows ? 1 : 0, 0);
-    SendMessage(checkSpelling, BM_SETCHECK, vCheckSpelling ? 1 : 0, 0);
-    SendMessage(checkRestoreIfWrongSpelling, BM_SETCHECK, vRestoreIfWrongSpelling ? 1 : 0, 0);
-    SendMessage(checkModernIcon, BM_SETCHECK, vUseGrayIcon ? 1 : 0, 0);
-    SendMessage(checkAllowZWJF, BM_SETCHECK, vAllowConsonantZFWJ ? 1 : 0, 0);
-    SendMessage(checkTempOffSpelling, BM_SETCHECK, vTempOffSpelling ? 1 : 0, 0);
-    SendMessage(checkQuickStartConsonant, BM_SETCHECK, vQuickStartConsonant ? 1 : 0, 0);
-    SendMessage(checkQuickEndConsonant, BM_SETCHECK, vQuickEndConsonant ? 1 : 0, 0);
-    SendMessage(checkRememberTableCode, BM_SETCHECK, vRememberCode ? 1 : 0, 0);
-    SendMessage(checkAllowOtherLanguages, BM_SETCHECK, vOtherLanguage ? 1 : 0, 0);
-    SendMessage(checkTempOffOpenKey, BM_SETCHECK, vTempOffOpenKey ? 1 : 0, 0);
-    SendMessage(checkAutoSwitchByIME, BM_SETCHECK, vAutoSwitchByIME ? 1 : 0, 0);
-
-    SendMessage(checkSmartSwitchKey, BM_SETCHECK, vUseSmartSwitchKey ? 1 : 0, 0);
-    SendMessage(checkCapsFirstChar, BM_SETCHECK, vUpperCaseFirstChar ? 1 : 0, 0);
-    SendMessage(checkQuickTelex, BM_SETCHECK, vQuickTelex ? 1 : 0, 0);
-    SendMessage(checkUseMacro, BM_SETCHECK, vUseMacro ? 1 : 0, 0);
-    SendMessage(checkUseMacroInEnglish, BM_SETCHECK, vUseMacroInEnglishMode ? 1 : 0, 0);
-
-    SendMessage(checkMacroAutoCaps, BM_SETCHECK, vAutoCapsMacro ? 1 : 0, 0);
-    SendMessage(checkSupportMetroApp, BM_SETCHECK, vSupportMetroApp ? 1 : 0, 0);
-    SendMessage(checkCreateDesktopShortcut, BM_SETCHECK, vCreateDesktopShortcut ? 1 : 0, 0);
-    SendMessage(checkRunAsAdmin, BM_SETCHECK, vRunAsAdmin ? 1 : 0, 0);
-    SendMessage(checkCheckNewVersion, BM_SETCHECK, vCheckNewVersion ? 1 : 0, 0);
-    SendMessage(checkUseClipboard, BM_SETCHECK, vSendKeyStepByStep ? 0 : 1, 0);
-    SendMessage(checkFixChromium, BM_SETCHECK, vFixChromiumBrowser ? 1 : 0, 0);
-
-    EnableWindow(checkRestoreIfWrongSpelling, vCheckSpelling);
-    EnableWindow(checkAllowZWJF, vCheckSpelling);
-    EnableWindow(checkTempOffSpelling, vCheckSpelling);
-    EnableWindow(checkFixChromium, vFixRecommendBrowser);
-
-    //tab info
-    wchar_t buffer[256];
-    wsprintfW(buffer, _T("Phiên bản %s - Tùy chỉnh bởi Nguyễn Hùng Phong - Cập nhật: %s"), OpenKeyHelper::getVersionString().c_str(), _T(__DATE__));
-    SendDlgItemMessage(hTabPage4, IDC_STATIC_APP_VERSION_INFO, WM_SETTEXT, 0, LPARAM(buffer));
+void MainControlDialog::selectPage(const int& index) {
+	currentPage = index;
+	setItems(pages[index]);
 }
 
-void MainControlDialog::setSwitchKey(const unsigned short& code) {
-    vSwitchKeyStatus &= 0xFFFFFF00;
-    vSwitchKeyStatus |= code;
-    vSwitchKeyStatus &= 0x00FFFFFF;
-    vSwitchKeyStatus |= ((unsigned int)code << 24);
-    APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus);
+void MainControlDialog::layout() {
+	listRect = { S(SIDEBAR_W), S(HEADER_H), clientW, clientH };
+	listPadding = S(28);
+	//nav items
+	int y = S(112);
+	for (int i = 0; i < MAIN_PAGE_COUNT; i++) {
+		navRects[i] = { S(8), y, S(SIDEBAR_W) - S(8), y + S(NAV_H) };
+		y += S(NAV_H) + S(4);
+	}
+	navRects[MAIN_PAGE_COUNT] = { S(8), clientH - S(16) - S(NAV_H), S(SIDEBAR_W) - S(8), clientH - S(16) };
 }
 
-void MainControlDialog::onComboBoxSelected(const HWND& hCombobox, const int& comboboxId) {
-    if (hCombobox == comboBoxInputType) {
-        APP_SET_DATA(vInputType, (int)SendMessage(hCombobox, CB_GETCURSEL, 0, 0));
-    }
-    else if (hCombobox == comboBoxTableCode) {
-        APP_SET_DATA(vCodeTable, (int)SendMessage(hCombobox, CB_GETCURSEL, 0, 0));
-        if (vRememberCode) {
-            setAppInputMethodStatus(OpenKeyHelper::getFrontMostAppExecuteName(), vLanguage | (vCodeTable << 1));
-            saveSmartSwitchKeyData();
-        }
-    }
-    SystemTrayHelper::updateData();
+void MainControlDialog::paintBackground(HDC hdc, Graphics& g) {
+	const Palette& p = pal();
+
+	//sidebar header: icon + app name + author
+	int iconSize = S(36);
+	HICON hIcon = (HICON)LoadImage(hInstance, MAKEINTRESOURCE(IDI_APP_ICON), IMAGE_ICON, iconSize, iconSize, LR_DEFAULTCOLOR);
+	if (hIcon) {
+		DrawIconEx(hdc, S(20), S(28), hIcon, iconSize, iconSize, 0, NULL, DI_NORMAL);
+		DestroyIcon(hIcon);
+	}
+	RECT r1 = { S(20) + iconSize + S(12), S(24), S(SIDEBAR_W) - S(8), S(48) };
+	text(hdc, L"OpenKey", r1, FONT_SUBTITLE, p.text, DT_SINGLELINE | DT_LEFT | DT_BOTTOM);
+	RECT r2 = { r1.left, S(48), S(SIDEBAR_W) - S(8), S(68) };
+	text(hdc, L"Bản của Nguyễn Hùng Phong", r2, FONT_CAPTION, p.text2, DT_SINGLELINE | DT_LEFT | DT_TOP | DT_END_ELLIPSIS);
+
+	//nav items
+	for (int i = 0; i <= MAIN_PAGE_COUNT; i++) {
+		RECT nr = navRects[i];
+		bool selected = (i == currentPage);
+		bool hover = (i == navHover);
+		if (selected) fillRound(g, nr, (float)S(4), p.navSelected);
+		else if (hover) fillRound(g, nr, (float)S(4), p.navHover);
+		if (selected) {
+			RECT bar = { nr.left, nr.top + S(12), nr.left + S(3), nr.bottom - S(12) };
+			fillRound(g, bar, (float)S(3) / 2.0f, p.accent);
+		}
+		LPCWSTR icon = (i < MAIN_PAGE_COUNT) ? NAV_ICONS[i] : ICON_POWER;
+		LPCWSTR label = (i < MAIN_PAGE_COUNT) ? NAV_TITLES[i] : L"Tắt OpenKey";
+		COLORREF color = (i < MAIN_PAGE_COUNT) ? p.text : (hover ? p.danger : p.text2);
+		RECT ir = { nr.left + S(14), nr.top, nr.left + S(14) + S(20), nr.bottom };
+		text(hdc, icon, ir, FONT_ICON, color, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+		RECT lr = { ir.right + S(14), nr.top, nr.right - S(8), nr.bottom };
+		text(hdc, label, lr, selected ? FONT_BODY_STRONG : FONT_BODY, color, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+	}
+
+	//status pill: current mode
+	{
+		bool viet = vLanguage != 0;
+		RECT pr = { S(20), navRects[MAIN_PAGE_COUNT].top - S(56), S(SIDEBAR_W) - S(20), navRects[MAIN_PAGE_COUNT].top - S(12) };
+		card(g, pr, p.card, p.cardBorder, (float)S(6));
+		RECT badge = { pr.left + S(10), pr.top + S(8), pr.left + S(10) + S(28), pr.bottom - S(8) };
+		fillRound(g, badge, (float)S(4), viet ? p.accent : p.toggleOff);
+		text(hdc, viet ? L"V" : L"E", badge, FONT_BODY_STRONG, viet ? p.accentText : p.bg, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+		RECT tr = { badge.right + S(10), pr.top, pr.right - S(8), pr.bottom };
+		text(hdc, viet ? L"Đang gõ Tiếng Việt" : L"Đang gõ Tiếng Anh", tr, FONT_BODY, p.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+	}
+
+	//page title
+	RECT tr = { S(SIDEBAR_W) + S(28), S(20), clientW - S(28), S(HEADER_H) - S(12) };
+	text(hdc, PAGE_TITLES[currentPage], tr, FONT_TITLE, p.text, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
 }
 
-void MainControlDialog::onCheckboxClicked(const HWND& hWnd) {
-    int val = 0;
-    if (hWnd == checkCtrl) {
-        val = (int)SendMessage(checkCtrl, BM_GETCHECK, 0, 0);
-        vSwitchKeyStatus &= (~0x100);
-        vSwitchKeyStatus |= val << 8;
-        APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus);
-    }
-    else if (hWnd == checkAlt) {
-        val = (int)SendMessage(checkAlt, BM_GETCHECK, 0, 0);
-        vSwitchKeyStatus &= (~0x200);
-        vSwitchKeyStatus |= val << 9;
-        APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus);
-    }
-    else if (hWnd == checkWin) {
-        val = (int)SendMessage(checkWin, BM_GETCHECK, 0, 0);
-        vSwitchKeyStatus &= (~0x400);
-        vSwitchKeyStatus |= val << 10;
-        APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus);
-    }
-    else if (hWnd == checkShift) {
-        val = (int)SendMessage(checkShift, BM_GETCHECK, 0, 0);
-        vSwitchKeyStatus &= (~0x800);
-        vSwitchKeyStatus |= val << 11;
-        APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus);
-    }
-    else if (hWnd == checkBeep) {
-        val = (int)SendMessage(checkBeep, BM_GETCHECK, 0, 0);
-        vSwitchKeyStatus &= (~0x8000);
-        vSwitchKeyStatus |= val << 15;
-        APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus);
-    }
-    else if (hWnd == checkVietnamese) {
-        val = (int)SendMessage(checkVietnamese, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vLanguage, val ? 1 : 0);
-        if (vUseSmartSwitchKey) {
-            setAppInputMethodStatus(OpenKeyHelper::getFrontMostAppExecuteName(), vLanguage | (vCodeTable << 1));
-            saveSmartSwitchKeyData();
-        }
-    }
-    else if (hWnd == checkEnglish) {
-        val = (int)SendMessage(checkVietnamese, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vLanguage, val ? 1 : 0);
-        if (vUseSmartSwitchKey) {
-            setAppInputMethodStatus(OpenKeyHelper::getFrontMostAppExecuteName(), vLanguage | (vCodeTable << 1));
-            saveSmartSwitchKeyData();
-        }
-    }
-    else if (hWnd == checkModernOrthorgraphy) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vUseModernOrthography, val ? 1 : 0);
-    }
-    else if (hWnd == checkFixRecommendBrowser) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vFixRecommendBrowser, val ? 1 : 0);
-        EnableWindow(checkFixChromium, vFixRecommendBrowser);
-    }
-    else if (hWnd == checkShowOnStartup) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vShowOnStartUp, val ? 1 : 0);
-    }
-    else if (hWnd == checkRunWithWindows) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vRunWithWindows, val ? 1 : 0);
-        OpenKeyHelper::registerRunOnStartup(vRunWithWindows);
-    }
-    else if (hWnd == checkSpelling) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vCheckSpelling, val ? 1 : 0);
-        vSetCheckSpelling();
-        EnableWindow(checkRestoreIfWrongSpelling, vCheckSpelling);
-        EnableWindow(checkAllowZWJF, vCheckSpelling);
-        EnableWindow(checkTempOffSpelling, vCheckSpelling);
-    }
-    else if (hWnd == checkRestoreIfWrongSpelling) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vRestoreIfWrongSpelling, val ? 1 : 0);
-    }
-    else if (hWnd == checkUseClipboard) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vSendKeyStepByStep, val ? 0 : 1);
-    }
-    else if (hWnd == checkSmartSwitchKey) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vUseSmartSwitchKey, val ? 1 : 0);
-    }
-    else if (hWnd == checkCapsFirstChar) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vUpperCaseFirstChar, val ? 1 : 0);
-    }
-    else if (hWnd == checkQuickTelex) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vQuickTelex, val ? 1 : 0);
-    }
-    else if (hWnd == checkUseMacro) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vUseMacro, val ? 1 : 0);
-    }
-    else if (hWnd == checkUseMacroInEnglish) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vUseMacroInEnglishMode, val ? 1 : 0);
-    }
-    else if (hWnd == checkModernIcon) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vUseGrayIcon, val ? 1 : 0);
-    }
-    else if (hWnd == checkAllowZWJF) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vAllowConsonantZFWJ, val ? 1 : 0);
-    }
-    else if (hWnd == checkTempOffSpelling) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vTempOffSpelling, val ? 1 : 0);
-    }
-    else if (hWnd == checkQuickStartConsonant) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vQuickStartConsonant, val ? 1 : 0);
-    }
-    else if (hWnd == checkQuickEndConsonant) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vQuickEndConsonant, val ? 1 : 0);
-    }
-    else if (hWnd == checkSupportMetroApp) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vSupportMetroApp, val ? 1 : 0);
-    }
-    else if (hWnd == checkMacroAutoCaps) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vAutoCapsMacro, val ? 1 : 0);
-    }
-    else if (hWnd == checkCreateDesktopShortcut) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vCreateDesktopShortcut, val ? 1 : 0);
-        //create desktop shortcut
-        if (val)
-            OpenKeyManager::createDesktopShortcut();
-    }
-    else if (hWnd == checkRunAsAdmin) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vRunAsAdmin, val ? 1 : 0);
-        requestRestartAsAdmin();
-    }
-    else if (hWnd == checkCheckNewVersion) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vCheckNewVersion, val ? 1 : 0);
-    }
-    else if (hWnd == checkRememberTableCode) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vRememberCode, val ? 1 : 0);
-    }
-    else if (hWnd == checkAllowOtherLanguages) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vOtherLanguage, val ? 1 : 0);
-    }
-    else if (hWnd == checkTempOffOpenKey) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vTempOffOpenKey, val ? 1 : 0);
-    }
-    else if (hWnd == checkAutoSwitchByIME) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vAutoSwitchByIME, val ? 1 : 0);
-        OnAutoSwitchByIMEChanged();
-    }
-    else if (hWnd == checkFixChromium) {
-        val = (int)SendMessage(hWnd, BM_GETCHECK, 0, 0);
-        APP_SET_DATA(vFixChromiumBrowser, val ? 1 : 0);
-    }
-    SystemTrayHelper::updateData();
+void MainControlDialog::onMouseMoveBackground(const POINT& pt) {
+	if (navHitTest(pt) >= 0) SetCursor(LoadCursor(NULL, IDC_HAND));
 }
 
-void MainControlDialog::onCharacter(const HWND& hWnd, const UINT16& keyCode) {
-    if (keyCode == 0) return;
-    if (hWnd == textSwitchKey) {
-        UINT16 code = GET_SWITCH_KEY(vSwitchKeyStatus);
-        if (keyCode == VK_DELETE || keyCode == VK_BACK) {
-            code = 0xFE;
-        }
-        else if (keyCodeToCharacter(keyCode) != 0) {
-            code = keyCode;
-        }
-        setSwitchKey(code);
-        setSwitchKeyText(hWnd, code);
-    }
+int MainControlDialog::navHitTest(const POINT& pt) {
+	for (int i = 0; i <= MAIN_PAGE_COUNT; i++)
+		if (PtInRect(&navRects[i], pt)) return i;
+	return -1;
 }
 
-void MainControlDialog::setSwitchKeyText(const HWND& hWnd, const UINT16& keyCode) {
-    if (keyCode == KEY_SPACE) {
-        SetWindowText(hWnd, _T("Space"));
-    }
-    else if (keyCode == 0xFE) {
-        SetWindowText(hWnd, _T(""));
-    }
-    else {
-        Uint16 key[] = { keyCode, 0 };
-        SetWindowText(hWnd, (LPCWSTR)&key);
-    }
+bool MainControlDialog::onClickBackground(const POINT& pt) {
+	int i = navHitTest(pt);
+	if (i < 0) return false;
+	if (i == MAIN_PAGE_COUNT) {
+		AppDelegate::getInstance()->onOpenKeyExit();
+		return true;
+	}
+	if (i != currentPage) {
+		selectPage(i);
+	}
+	return true;
 }
 
-void MainControlDialog::onTabIndexChanged() {
-    int index = TabCtrl_GetCurSel(hTab);
-    ShowWindow(hTabPage1, (index == 0) ? SW_SHOW : SW_HIDE);
-    ShowWindow(hTabPage2, (index == 1) ? SW_SHOW : SW_HIDE);
-    ShowWindow(hTabPage3, (index == 2) ? SW_SHOW : SW_HIDE);
-    ShowWindow(hTabPage4, (index == 3) ? SW_SHOW : SW_HIDE);
-}
-
-void MainControlDialog::onUpdateButton() {
-    EnableWindow(hUpdateButton, false);
-    string newVersion;
-    if (OpenKeyManager::checkUpdate(newVersion)) {
-        WCHAR msg[256];
-        wsprintf(msg,
-            TEXT("OpenKey Có phiên bản mới (%s), bạn có muốn cập nhật không?"),
-            utf8ToWideString(newVersion).c_str());
-
-        int msgboxID = MessageBox(
-            hDlg,
-            msg,
-            _T("OpenKey Update"),
-            MB_ICONEXCLAMATION | MB_YESNO
-        );
-        if (msgboxID == IDYES) {
-            //Call OpenKeyUpdate
-            WCHAR path[MAX_PATH];
-            GetCurrentDirectory(MAX_PATH, path);
-            wsprintf(path, TEXT("%s\\OpenKeyUpdate.exe"), path);
-            ShellExecute(0, L"", path, 0, 0, SW_SHOWNORMAL);
-
-            AppDelegate::getInstance()->onOpenKeyExit();
-        }
-
-    }
-    else {
-        MessageBox(hDlg, _T("Bạn đang dùng phiên bản mới nhất!"), _T("OpenKey Update"), MB_OK);
-    }
-    EnableWindow(hUpdateButton, true);
+LRESULT MainControlDialog::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool& handled) {
+	if (msg == WM_MOUSEMOVE) {
+		POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+		int h = navHitTest(pt);
+		if (h != navHover) {
+			navHover = h;
+			InvalidateRect(hDlg, NULL, FALSE);
+		}
+	} else if (msg == WM_MOUSELEAVE) {
+		navHover = -1;
+		InvalidateRect(hDlg, NULL, FALSE);
+	} else if (msg == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && wParam == VK_TAB) {
+		//Ctrl + Tab: next page
+		bool back = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+		selectPage((currentPage + (back ? MAIN_PAGE_COUNT - 1 : 1)) % MAIN_PAGE_COUNT);
+		handled = true;
+	}
+	return 0;
 }
 
 void MainControlDialog::requestRestartAsAdmin() {
-    OpenKeyHelper::registerRunOnStartup(false);
-    if (vRunAsAdmin && !IsUserAnAdmin()) {
-        int msgboxID = MessageBox(
-            hDlg,
-            _T("Bạn cần phải khởi động lại OpenKey để kích hoạt chế độ Admin!\nBạn có muốn khởi động lại OpenKey không?"),
-            _T("OpenKey"),
-            MB_ICONEXCLAMATION | MB_YESNO
-        );
-        if (msgboxID == IDYES) {
-            PostQuitMessage(0);
-            ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), 0, 0, SW_SHOWNORMAL);
-        }
-    }
-    else {
-        OpenKeyHelper::registerRunOnStartup(vRunWithWindows);
-    }
+	OpenKeyHelper::registerRunOnStartup(false);
+	if (vRunAsAdmin && !IsUserAnAdmin()) {
+		int msgboxID = MessageBox(
+			hDlg,
+			_T("Bạn cần phải khởi động lại OpenKey để kích hoạt chế độ Admin!\nBạn có muốn khởi động lại OpenKey không?"),
+			_T("OpenKey"),
+			MB_ICONEXCLAMATION | MB_YESNO
+		);
+		if (msgboxID == IDYES) {
+			PostQuitMessage(0);
+			ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), 0, 0, SW_SHOWNORMAL);
+		}
+	} else {
+		OpenKeyHelper::registerRunOnStartup(vRunWithWindows);
+	}
 }

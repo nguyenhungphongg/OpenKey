@@ -1,4 +1,4 @@
-/*----------------------------------------------------------
+﻿/*----------------------------------------------------------
 OpenKey - The Cross platform Open source Vietnamese Keyboard application.
 
 Copyright (C) 2019 Mai Vu Tuyen
@@ -12,34 +12,39 @@ You can fork, modify, improve this program. If you
 redistribute your new version, it MUST be open source.
 -----------------------------------------------------------*/
 #pragma once
-#include "BaseDialog.h"
+#include "ModernWindow.h"
 
-class MacroDialog :	public BaseDialog {
+class MacroDialog : public ui::ModernWindow {
 private:
-	HWND listMacro;
-	HWND hMacroName, hMacroContent;
-	HWND hAddButton, hAutoCaps;
+	HWND listMacro = NULL;
+	HWND hMacroName = NULL, hMacroContent = NULL, hSearch = NULL;
+	HIMAGELIST rowHeightImageList = NULL;
+	RECT nameBox = { 0 }, contentBox = { 0 }, searchBox = { 0 }, listBox = { 0 }, inputCard = { 0 };
+	ui::ItemPtr addButton, deleteButton, importButton, exportButton, closeButton, autoCapsToggle;
+
 	vector<vector<Uint32>> keys;
 	vector<string> macroText;
 	vector<string> macroContent;
+	vector<int> rowToIndex;		//list row -> index in macroText/macroContent
 public:
-	MacroDialog(const HINSTANCE & hInstance, const int & resourceId);
+	MacroDialog(const HINSTANCE& hInstance, const int& resourceId);
 	~MacroDialog();
 	virtual void fillData() override;
 protected:
-	INT_PTR eventProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
-	void initDialog();
+	void onCreate() override;
+	void layout() override;
+	void paintBackground(HDC hdc, Gdiplus::Graphics& g) override;
+	LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool& handled) override;
 private:
+	void applyListTheme();
+	void reloadList();
 	void saveAndReload();
-	void insertItem(const int& index, LPTSTR macroName, LPTSTR macroContent);
+	void updateAddButtonText();
+	void insertItem(const int& index, LPCWSTR macroName, LPCWSTR macroContent);
 
 	void onSelectItem(const int& index);
 	void onAddMacroButton();
 	void onDeleteMacroButton();
-
 	void onImportMacroButton();
 	void onExportMacrobutton();
-
-	void onCheckboxClicked(const HWND& hWnd);
 };
-
