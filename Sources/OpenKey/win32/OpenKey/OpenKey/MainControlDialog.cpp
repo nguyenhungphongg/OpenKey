@@ -15,11 +15,16 @@ redistribute your new version, it MUST be open source.
 #include "AppDelegate.h"
 #include <Shlobj.h>
 #include <windowsx.h>
+#include "MacroImport.h"
+#include "AppRules.h"
+#include "AppRuleDialog.h"
+#include "GameMode.h"
 
 using namespace ui;
 using namespace Gdiplus;
 
 extern void OnAutoSwitchByIMEChanged();
+extern void OnGameModeChanged();
 extern int vThemeMode;
 
 #define SIDEBAR_W	248
@@ -30,9 +35,9 @@ extern int vThemeMode;
 #define GET_BOOL_OPT(VAR) []() { return VAR ? 1 : 0; }
 #define SET_BOOL_OPT(VAR, ...) [](int v) { APP_SET_DATA(VAR, v ? 1 : 0); __VA_ARGS__; SystemTrayHelper::updateData(); }
 
-static LPCWSTR PAGE_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Gõ tắt & công cụ", L"Tiếng Nhật", L"Hệ thống", L"Giới thiệu" };
-static LPCWSTR NAV_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Gõ tắt & công cụ", L"Tiếng Nhật", L"Hệ thống", L"Giới thiệu" };
-static LPCWSTR NAV_ICONS[MAIN_PAGE_COUNT] = { ICON_KEYBOARD, ICON_LIGHTNING, ICON_GLOBE, ICON_SETTINGS, ICON_INFO };
+static LPCWSTR PAGE_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Gõ tắt & công cụ", L"Tiếng Nhật", L"Cài đặt theo ứng dụng", L"Hệ thống", L"Giới thiệu" };
+static LPCWSTR NAV_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Gõ tắt & công cụ", L"Tiếng Nhật", L"Ứng dụng", L"Hệ thống", L"Giới thiệu" };
+static LPCWSTR NAV_ICONS[MAIN_PAGE_COUNT] = { ICON_KEYBOARD, ICON_LIGHTNING, ICON_GLOBE, ICON_APPS, ICON_SETTINGS, ICON_INFO };
 
 static void saveSmartSwitchStatus() {
 	if (vUseSmartSwitchKey) {
@@ -47,6 +52,8 @@ MainControlDialog::MainControlDialog(const HINSTANCE& hInstance, const int& reso
 	LoadString(hInstance, IDS_MAIN_DIALOG_TITLE, title, 256);
 	wsprintfW(titleBuffer, title, OpenKeyHelper::getVersionString().c_str());
 	wcscat_s(titleBuffer, 256, L" - Bản của Nguyễn Hùng Phong");
+	if (ui::isElevated())
+		wcscat_s(titleBuffer, 256, L" (Admin)");
 	windowTitle = titleBuffer;
 	minW = 720;
 	minH = 480;
@@ -112,6 +119,9 @@ void MainControlDialog::buildPages() {
 		GET_BOOL_OPT(vTempOffSpelling), SET_BOOL_OPT(vTempOffSpelling), []() { return vCheckSpelling != 0; }));
 
 	p1.push_back(section(L"Gõ dấu & viết hoa"));
+	p1.push_back(toggle(ICON_KEYBOARD, L"Gõ dấu tự do",
+		L"Bật: gõ dấu ở đâu trong từ cũng được (tooi hay toio đều ra tôi). Tắt: phải gõ dấu ngay sau nguyên âm (tooi, toasn)",
+		GET_BOOL_OPT(vFreeMarkPosition), SET_BOOL_OPT(vFreeMarkPosition)));
 	p1.push_back(toggle(ICON_EDIT, L"Đặt dấu kiểu mới: oà, uý",
 		L"Tắt để đặt dấu kiểu cũ: òa, úy",
 		GET_BOOL_OPT(vUseModernOrthography), SET_BOOL_OPT(vUseModernOrthography)));
@@ -157,6 +167,12 @@ void MainControlDialog::buildPages() {
 	p2.push_back(button(ICON_EDIT, L"Bảng gõ tắt",
 		L"Thêm, sửa, xoá và nhập/xuất danh sách từ gõ tắt",
 		L"Mở bảng gõ tắt", []() { AppDelegate::getInstance()->onMacroTable(); }, true));
+	p2.push_back(button(ICON_DOWNLOAD, L"Nhập từ EVKey / UniKey",
+		L"Tự tìm bảng gõ tắt của EVKey hoặc UniKey trên máy và nhập vào OpenKey",
+		L"Nhập gõ tắt", [owner]() {
+			if (importMacrosFromOtherIME(*owner))
+				AppDelegate::getInstance()->onMacroDataChanged();
+		}));
 
 	p2.push_back(section(L"Công cụ"));
 	p2.push_back(button(ICON_SWITCH, L"Công cụ chuyển mã",
@@ -167,14 +183,16 @@ void MainControlDialog::buildPages() {
 	pages[PAGE_IME] = buildImePage();
 
 	/*------------------- page: system -------------------*/
-	vector<ItemPtr>& p3 = pages[3];
+	pages[PAGE_APPS] = buildAppsPage();
+
+	vector<ItemPtr>& p3 = pages[4];
 	p3.push_back(section(L"Giao diện"));
 	p3.push_back(segment(ICON_COLOR, L"Chế độ màu", L"Giao diện sáng, tối hoặc tự động theo cài đặt của Windows",
 		{ L"Theo hệ thống", L"Sáng", L"Tối" },
 		[]() { return vThemeMode; },
 		[](int i) { APP_SET_DATA(vThemeMode, i); ui::onThemeSettingChanged(); }));
 	p3.push_back(toggle(L"", L"Biểu tượng khay đơn sắc",
-		L"Biểu tượng V/E đơn giản, hợp với thanh tác vụ Windows 10/11",
+		L"Chỉ hiện chữ V/E không nền, tự đổi màu trắng hoặc đen cho dễ nhìn theo thanh tác vụ sáng/tối",
 		GET_BOOL_OPT(vUseGrayIcon), SET_BOOL_OPT(vUseGrayIcon)));
 
 	p3.push_back(section(L"Khởi động"));
@@ -224,7 +242,59 @@ void MainControlDialog::buildPages() {
 		[]() { AppDelegate::getInstance()->onOpenKeyExit(); }));
 
 	/*------------------- page: about -------------------*/
-	pages[4] = buildAboutItems(owner);
+	pages[5] = buildAboutItems(owner);
+}
+
+static wstring describeRule(const AppRule& r) {
+	vector<LPCTSTR>& tables = OpenKeyManager::getTableCode();
+	vector<LPCTSTR>& types = OpenKeyManager::getInputType();
+	wstring lang = r.language == APP_RULE_DEFAULT ? L"Mặc định" : (r.language ? L"Bật (V)" : L"Tắt (E)");
+	wstring code = (r.codeTable >= 0 && r.codeTable < (int)tables.size()) ? tables[r.codeTable] : L"Mặc định";
+	wstring type = (r.inputType >= 0 && r.inputType < (int)types.size()) ? types[r.inputType] : L"Mặc định";
+	return L"Tiếng Việt: " + lang + L"  ·  Bảng mã: " + code + L"  ·  Kiểu gõ: " + type;
+}
+
+vector<ItemPtr> MainControlDialog::buildAppsPage() {
+	vector<ItemPtr> list;
+	auto changed = [this]() { PostMessage(hDlg, WM_REBUILD_APPS_PAGE, 0, 0); };
+	list.push_back(toggle(ICON_APPS, L"Bật cài đặt theo ứng dụng",
+		L"Tự bật/tắt tiếng Việt, đổi bảng mã hoặc kiểu gõ khi bạn chuyển sang ứng dụng hay cửa sổ đã chọn",
+		GET_BOOL_OPT(vUseAppRules), SET_BOOL_OPT(vUseAppRules, appRulesRefresh())));
+	list.push_back(toggle(ICON_GAME, L"Chế độ game",
+		L"Tự nhận ra game toàn màn hình: tắt tiếng Việt khi đang chơi (W A S D không bị thành ư ă...), gửi phím kiểu game khi bạn bật lại để chat",
+		GET_BOOL_OPT(vGameMode), SET_BOOL_OPT(vGameMode, OnGameModeChanged())));
+	list.push_back(button(ICON_ADD, L"Thêm ứng dụng", L"Chọn một ứng dụng đang mở hoặc file .exe, rồi đặt cách OpenKey hoạt động trong đó",
+		L"Thêm", [changed]() { AppRuleDialog::open(-1, changed); }, true));
+
+	wchar_t header[64];
+	wsprintfW(header, L"Danh sách (%d)", (int)vAppRules.size());
+	list.push_back(section(header));
+	if (vAppRules.empty()) {
+		list.push_back(paragraph(L"Chưa có ứng dụng nào. Ví dụ: tắt tiếng Việt trong Windows Terminal, Visual Studio Code hoặc khi chơi game."));
+	}
+	for (size_t i = 0; i < vAppRules.size(); i++) {
+		const AppRule& r = vAppRules[i];
+		wstring title = r.exe;
+		if (!r.title.empty()) title += L"   ·   cửa sổ: " + r.title;
+		int index = (int)i;
+		ItemPtr it = link(ICON_APPS, title, describeRule(r), [index, changed]() { AppRuleDialog::open(index, changed); });
+		it->buttonIcon = ICON_CHEVRON_RIGHT;
+		it->enabled = []() { return vUseAppRules != 0; };
+		list.push_back(it);
+	}
+	list.push_back(paragraph(
+		L"Cài đặt theo ứng dụng được ưu tiên hơn \"Loại trừ ứng dụng thông minh\" và Chế độ game. Cài đặt có tiêu đề cửa sổ được ưu tiên hơn cài đặt cho cả ứng dụng. "
+		L"Khi rời cửa sổ đó, OpenKey trả lại chế độ gõ trước đó."));
+	return list;
+}
+
+void MainControlDialog::rebuildAppsPage() {
+	int oldScroll = scrollPos;
+	pages[PAGE_APPS] = buildAppsPage();
+	if (currentPage == PAGE_APPS) {
+		setItems(pages[PAGE_APPS]);
+		scrollTo(oldScroll);
+	}
 }
 
 vector<ItemPtr> MainControlDialog::buildImePage() {
@@ -272,6 +342,8 @@ void MainControlDialog::paintBackground(HDC hdc, Graphics& g) {
 	}
 	RECT r1 = { S(20) + iconSize + S(12), S(24), S(SIDEBAR_W) - S(8), S(48) };
 	text(hdc, L"OpenKey", r1, FONT_SUBTITLE, p.text, DT_SINGLELINE | DT_LEFT | DT_BOTTOM);
+	SIZE nameSize = measure(hdc, L"OpenKey", FONT_SUBTITLE);
+	drawAdminBadge(g, hdc, r1.left + nameSize.cx + S(8), r1.bottom - nameSize.cy / 2, S(18));
 	RECT r2 = { r1.left, S(48), S(SIDEBAR_W) - S(8), S(68) };
 	text(hdc, L"Bản của Nguyễn Hùng Phong", r2, FONT_CAPTION, p.text2, DT_SINGLELINE | DT_LEFT | DT_TOP | DT_END_ELLIPSIS);
 
@@ -346,6 +418,9 @@ LRESULT MainControlDialog::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam,
 	} else if (msg == WM_MOUSELEAVE) {
 		navHover = -1;
 		InvalidateRect(hDlg, NULL, FALSE);
+	} else if (msg == WM_REBUILD_APPS_PAGE) {
+		rebuildAppsPage();
+		handled = true;
 	} else if (msg == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && wParam == VK_TAB) {
 		//Ctrl + Tab: next page
 		bool back = (GetKeyState(VK_SHIFT) & 0x8000) != 0;

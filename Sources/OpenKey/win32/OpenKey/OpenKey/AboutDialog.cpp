@@ -23,7 +23,7 @@ vector<ItemPtr> buildAboutItems(HWND* owner) {
 	list.push_back(paragraph(
 		L"OpenKey cho Windows là phần mềm mã nguồn mở, phát hành miễn phí theo giấy phép GPL. "
 		L"Bản này được tùy chỉnh bởi Nguyễn Hùng Phong: giao diện mới, chế độ Sáng/Tối, "
-		L"tự động tắt/bật tiếng Việt theo bộ gõ tiếng Nhật, phím tắt tiếng Nhật tùy chỉnh và sửa lỗi phím tắt."));
+		L"tự động tắt/bật tiếng Việt theo bộ gõ tiếng Nhật, nhập gõ tắt từ EVKey/UniKey và sửa lỗi phím tắt."));
 
 	list.push_back(section(L"Liên kết"));
 	list.push_back(link(ICON_HOME, L"Trang chủ OpenKey", L"open-key.org",

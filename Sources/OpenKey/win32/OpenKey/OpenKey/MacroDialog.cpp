@@ -15,6 +15,7 @@ redistribute your new version, it MUST be open source.
 #include "stdafx.h"
 #include "AppDelegate.h"
 #include <commdlg.h>
+#include "MacroImport.h"
 #include <Uxtheme.h>
 #include <algorithm>
 #include <cwctype>
@@ -86,7 +87,10 @@ void MacroDialog::onCreate() {
 	autoCapsToggle = freeToggle(L"Tự động viết hoa theo từ gõ tắt",
 		[]() { return vAutoCapsMacro ? 1 : 0; },
 		[](int v) { APP_SET_DATA(vAutoCapsMacro, v ? 1 : 0); });
-	freeItems = { addButton, deleteButton, importButton, exportButton, closeButton, autoCapsToggle };
+	importOtherButton = freeButton(L"Nhập từ EVKey / UniKey", ICON_DOWNLOAD, false, [this]() {
+		if (importMacrosFromOtherIME(hDlg)) fillData();
+	});
+	freeItems = { addButton, deleteButton, importButton, exportButton, closeButton, autoCapsToggle, importOtherButton };
 
 	fillData();
 	SetFocus(hMacroName);
@@ -119,13 +123,22 @@ void MacroDialog::layout() {
 	if (addButton) addButton->rc = { buttonsLeft, by, buttonsLeft + bw, by + S(BOX_H) };
 	if (deleteButton) deleteButton->rc = { buttonsLeft + bw + gap, by, buttonsLeft + bw * 2 + gap, by + S(BOX_H) };
 
+	//import from other input methods: top right
+	if (importOtherButton) {
+		int iw = S(220);
+		importOtherButton->rc = { right - iw, S(20), right, S(20) + S(34) };
+	}
+
 	//search + list
 	int sy = inputCard.bottom + S(20);
 	searchBox = { pad, sy, pad + S(320), sy + S(BOX_H) };
 	listBox = { pad, sy + S(BOX_H) + S(36), right, clientH - S(FOOTER_H) - S(16) };
 	if (listBox.bottom < listBox.top + S(60)) listBox.bottom = listBox.top + S(60);
 
-	//native controls inside drawn boxes
+	//native controls inside drawn boxes (fonts again: DPI may have changed)
+	HWND controls[] = { hMacroName, hMacroContent, hSearch, listMacro };
+	for (HWND c : controls)
+		if (c) SendMessage(c, WM_SETFONT, (WPARAM)font(FONT_BODY), FALSE);
 	HDC dc = GetDC(hDlg);
 	int editH = measure(dc, L"Ag", FONT_BODY).cy + S(2);
 	ReleaseDC(hDlg, dc);
@@ -139,7 +152,7 @@ void MacroDialog::layout() {
 	placeEdit(hSearch, searchBox, S(36));
 	if (listMacro) {
 		MoveWindow(listMacro, listBox.left + S(1), listBox.top + S(4), (listBox.right - listBox.left) - S(2), (listBox.bottom - listBox.top) - S(8), TRUE);
-		int lw = (listBox.right - listBox.left) - S(2) - GetSystemMetrics(SM_CXVSCROLL) - S(4);
+		int lw = (listBox.right - listBox.left) - S(2) - S(17) - S(4);
 		int c0 = S(200);
 		ListView_SetColumnWidth(listMacro, 0, c0);
 		ListView_SetColumnWidth(listMacro, 1, max(S(100), lw - c0));
@@ -162,7 +175,7 @@ void MacroDialog::paintBackground(HDC hdc, Graphics& g) {
 	const Palette& p = pal();
 	int pad = S(24);
 
-	RECT tr = { pad, S(16), clientW - pad, S(54) };
+	RECT tr = { pad, S(16), clientW - pad - S(230), S(54) };
 	text(hdc, L"Bảng gõ tắt", tr, FONT_TITLE, p.text, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
 	RECT sr = { pad, S(54), clientW - pad, S(HEADER_H) - S(8) };
 	text(hdc, L"Gõ từ viết tắt rồi nhấn dấu cách, OpenKey sẽ thay bằng nội dung đầy đủ. Chọn một dòng trong danh sách để sửa hoặc xoá.",

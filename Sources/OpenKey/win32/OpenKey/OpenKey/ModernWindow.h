@@ -124,6 +124,7 @@ namespace ui {
 		int initialW, initialH, minW, minH;
 		wstring windowTitle;
 		bool popup = false;			//borderless popup with drop shadow
+		int windowDpi = 0;			//DPI of the monitor this window is on (0: not known yet)
 
 	protected:
 		virtual void onCreate() {}

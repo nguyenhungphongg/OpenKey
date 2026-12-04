@@ -10,6 +10,8 @@ Modern UI: theme (light/dark), DPI, fonts and drawing helpers.
 #include <dwmapi.h>
 #include <Uxtheme.h>
 #include <set>
+#include <map>
+#include <array>
 
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -24,7 +26,9 @@ namespace ui {
 	static ULONG_PTR _gdiplusToken = 0;
 	static int _dpi = 96;
 	static bool _dark = false;
-	static HFONT _fonts[FONT_COUNT] = { 0 };
+	static HFONT* _fonts = NULL;							//fonts of current DPI
+	static std::map<int, std::array<HFONT, FONT_COUNT>> _fontCache;	//fonts per DPI (per monitor DPI)
+	static LPCWSTR _textFace = L"Segoe UI", _displayFace = L"Segoe UI", _iconFace = L"Segoe MDL2 Assets";
 	static HBRUSH _inputBrush = NULL, _bgBrush = NULL;
 	static std::set<HWND> _windows;
 	static DWORD _buildNumber = 0;
@@ -86,14 +90,8 @@ namespace ui {
 		return false;
 	}
 
-	static void createFonts() {
-		for (int i = 0; i < FONT_COUNT; i++) {
-			if (_fonts[i]) DeleteObject(_fonts[i]);
-			_fonts[i] = NULL;
-		}
+	static void detectFontFaces() {
 		//prefer Windows 11 fonts
-		LPCWSTR textFace = L"Segoe UI";
-		LPCWSTR iconFace = L"Segoe MDL2 Assets";
 		HDC hdc = GetDC(NULL);
 		LOGFONTW lf = { 0 };
 		lf.lfCharSet = DEFAULT_CHARSET;
@@ -103,26 +101,81 @@ namespace ui {
 		wcscpy_s(lf.lfFaceName, L"Segoe Fluent Icons");
 		EnumFontFamiliesExW(hdc, &lf, [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM p) -> int { *(bool*)p = true; return 0; }, (LPARAM)&hasFluent, 0);
 		ReleaseDC(NULL, hdc);
-		if (hasVariable) textFace = L"Segoe UI Variable Text";
-		if (hasFluent) iconFace = L"Segoe Fluent Icons";
-
-		struct Def { int size; int weight; LPCWSTR face; };
-		Def defs[FONT_COUNT] = {
-			{ 14, FW_NORMAL, textFace },	//body
-			{ 14, FW_SEMIBOLD, textFace },	//body strong
-			{ 12, FW_NORMAL, textFace },	//caption
-			{ 16, FW_SEMIBOLD, textFace },	//subtitle
-			{ 26, FW_SEMIBOLD, hasVariable ? L"Segoe UI Variable Display" : textFace },	//title
-			{ 36, FW_SEMIBOLD, hasVariable ? L"Segoe UI Variable Display" : textFace },	//display
-			{ 16, FW_NORMAL, iconFace },	//icon
-			{ 12, FW_NORMAL, iconFace },	//icon small
-			{ 20, FW_NORMAL, iconFace },	//icon large
-		};
-		for (int i = 0; i < FONT_COUNT; i++) {
-			_fonts[i] = CreateFontW(-S(defs[i].size), 0, 0, 0, defs[i].weight, FALSE, FALSE, FALSE,
-				DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-				DEFAULT_PITCH | FF_DONTCARE, defs[i].face);
+		if (hasVariable) {
+			_textFace = L"Segoe UI Variable Text";
+			_displayFace = L"Segoe UI Variable Display";
 		}
+		if (hasFluent) _iconFace = L"Segoe Fluent Icons";
+	}
+
+	void setDpi(int value) {
+		if (value < 96) value = 96;
+		if (value > 480) value = 480;
+		_dpi = value;
+		auto it = _fontCache.find(value);
+		if (it == _fontCache.end()) {
+			struct Def { int size; int weight; LPCWSTR face; };
+			Def defs[FONT_COUNT] = {
+				{ 14, FW_NORMAL, _textFace },		//body
+				{ 14, FW_SEMIBOLD, _textFace },		//body strong
+				{ 12, FW_NORMAL, _textFace },		//caption
+				{ 16, FW_SEMIBOLD, _textFace },		//subtitle
+				{ 26, FW_SEMIBOLD, _displayFace },	//title
+				{ 36, FW_SEMIBOLD, _displayFace },	//display
+				{ 16, FW_NORMAL, _iconFace },		//icon
+				{ 12, FW_NORMAL, _iconFace },		//icon small
+				{ 20, FW_NORMAL, _iconFace },		//icon large
+			};
+			std::array<HFONT, FONT_COUNT> fonts;
+			for (int i = 0; i < FONT_COUNT; i++) {
+				fonts[i] = CreateFontW(-MulDiv(defs[i].size, value, 96), 0, 0, 0, defs[i].weight, FALSE, FALSE, FALSE,
+					DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+					DEFAULT_PITCH | FF_DONTCARE, defs[i].face);
+			}
+			it = _fontCache.insert(std::make_pair(value, fonts)).first;
+		}
+		_fonts = it->second.data();
+	}
+
+	//per monitor DPI (Windows 8.1+ / 10 1607+), fallback to system DPI
+	typedef UINT (WINAPI *fnGetDpiForWindow)(HWND);
+	typedef HRESULT (WINAPI *fnGetDpiForMonitor)(HMONITOR, int, UINT*, UINT*);
+	typedef BOOL (WINAPI *fnAdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
+
+	static int systemDpi() {
+		HDC hdc = GetDC(NULL);
+		int d = GetDeviceCaps(hdc, LOGPIXELSY);
+		ReleaseDC(NULL, hdc);
+		return d;
+	}
+
+	int dpiForWindow(HWND hWnd) {
+		static fnGetDpiForWindow f = (fnGetDpiForWindow)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+		if (f && hWnd) {
+			UINT d = f(hWnd);
+			if (d > 0) return (int)d;
+		}
+		return dpiForMonitor(MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST));
+	}
+
+	int dpiForMonitor(HMONITOR monitor) {
+		static HMODULE shcore = LoadLibraryExW(L"shcore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+		static fnGetDpiForMonitor f = shcore ? (fnGetDpiForMonitor)GetProcAddress(shcore, "GetDpiForMonitor") : NULL;
+		if (f && monitor) {
+			UINT x = 96, y = 96;
+			if (SUCCEEDED(f(monitor, 0 /*MDT_EFFECTIVE_DPI*/, &x, &y)) && y > 0) return (int)y;
+		}
+		return systemDpi();
+	}
+
+	int dpiForPoint(const POINT& pt) {
+		return dpiForMonitor(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST));
+	}
+
+	void adjustWindowRect(RECT& rc, const DWORD& style, const DWORD& exStyle, const int& dpiValue) {
+		static fnAdjustWindowRectExForDpi f = (fnAdjustWindowRectExForDpi)GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi");
+		if (f) f(&rc, style, FALSE, exStyle, (UINT)dpiValue);
+		else AdjustWindowRectEx(&rc, style, FALSE, exStyle);
 	}
 
 	static void updateDarkFlag() {
@@ -146,11 +199,6 @@ namespace ui {
 		GdiplusStartupInput input;
 		GdiplusStartup(&_gdiplusToken, &input, NULL);
 
-		HDC hdc = GetDC(NULL);
-		_dpi = GetDeviceCaps(hdc, LOGPIXELSY);
-		ReleaseDC(NULL, hdc);
-		if (_dpi < 96) _dpi = 96;
-
 		_buildNumber = getBuildNumber();
 		if (_buildNumber >= 18362) {
 			HMODULE uxtheme = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -160,7 +208,10 @@ namespace ui {
 				_allowDarkModeForWindow = (fnAllowDarkModeForWindow)GetProcAddress(uxtheme, MAKEINTRESOURCEA(133));
 			}
 		}
-		createFonts();
+		detectFontFaces();
+		POINT pt;
+		GetCursorPos(&pt);
+		setDpi(dpiForPoint(pt));
 		updateDarkFlag();
 	}
 
@@ -270,6 +321,34 @@ namespace ui {
 		SelectObject(hdc, old);
 		SIZE s = { rc.right - rc.left, rc.bottom - rc.top };
 		return s;
+	}
+
+	bool isElevated() {
+		static int elevated = -1;
+		if (elevated < 0) {
+			elevated = 0;
+			HANDLE token = NULL;
+			if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+				TOKEN_ELEVATION te = { 0 };
+				DWORD size = 0;
+				if (GetTokenInformation(token, TokenElevation, &te, sizeof(te), &size))
+					elevated = te.TokenIsElevated ? 1 : 0;
+				CloseHandle(token);
+			}
+		}
+		return elevated == 1;
+	}
+
+	int drawAdminBadge(Gdiplus::Graphics& g, HDC hdc, const int& x, const int& centerY, const int& height) {
+		if (!isElevated()) return 0;
+		LPCWSTR label = L"Admin";
+		SIZE ts = measure(hdc, label, FONT_CAPTION);
+		int w = ts.cx + height; //padding = height / 2 on each side
+		RECT rc = { x, centerY - height / 2, x + w, centerY - height / 2 + height };
+		bool dark = isDark();
+		fillRound(g, rc, (float)height / 2.0f, dark ? RGB(99, 72, 0) : RGB(255, 236, 179));
+		text(hdc, label, rc, FONT_CAPTION, dark ? RGB(255, 214, 102) : RGB(138, 90, 0), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+		return w;
 	}
 
 	int measureHeight(HDC hdc, LPCWSTR str, const int& width, const FontKind& kind) {

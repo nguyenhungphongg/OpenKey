@@ -112,6 +112,8 @@ void TrayFlyout::paintBackground(HDC hdc, Graphics& g) {
 	int tx = S(PAD) + S(4) + iconSize + S(12);
 	RECT r1 = { tx, iy - S(2), clientW - S(100), iy + S(18) };
 	text(hdc, L"OpenKey", r1, FONT_SUBTITLE, p.text, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
+	SIZE nameSize = measure(hdc, L"OpenKey", FONT_SUBTITLE);
+	drawAdminBadge(g, hdc, tx + nameSize.cx + S(8), (r1.top + r1.bottom) / 2, S(18));
 	RECT r2 = { tx, iy + S(18), clientW - S(100), iy + S(36) };
 	text(hdc, L"Bản của Nguyễn Hùng Phong", r2, FONT_CAPTION, p.text2, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
 
@@ -162,19 +164,23 @@ LRESULT TrayFlyout::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam, bool& 
 }
 
 void TrayFlyout::showAtCursor() {
+	//use the scale of the monitor where the tray icon was clicked
+	POINT pt;
+	GetCursorPos(&pt);
+	int monitorDpi = dpiForPoint(pt);
+	setDpi(monitorDpi);
 	if (!hDlg) {
-		if (!createWindow(0, 0, S(FLYOUT_W), S(600))) return;
+		if (!createWindow(pt.x, pt.y, S(FLYOUT_W), S(600))) return;
 	}
+	windowDpi = monitorDpi;
 	//fit height to content
 	relayout();
 	int clientHeight = S(HEADER_H) + contentHeight + footerH;
 	RECT rc = { 0, 0, S(FLYOUT_W), clientHeight };
-	AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+	adjustWindowRect(rc, style, exStyle, windowDpi);
 	int w = rc.right - rc.left, h = rc.bottom - rc.top;
 
 	//place near the cursor (tray area), inside the work area
-	POINT pt;
-	GetCursorPos(&pt);
 	MONITORINFO mi = { sizeof(mi) };
 	GetMonitorInfo(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
 	RECT wa = mi.rcWork;
