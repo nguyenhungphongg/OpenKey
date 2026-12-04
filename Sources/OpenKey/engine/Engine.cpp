@@ -378,6 +378,82 @@ void insertState(const Uint16& keyCode, const bool& isCaps) {
     }
 }
 
+/**
+ * Make the saved key strokes match the current word.
+ * Needed after Backspace (one character may come from several keys: u + w + s = "ứ") and when a previous
+ * word is restored: otherwise "restore if wrong spelling" deletes _index characters but sends back
+ * key strokes of another length, then characters are lost or duplicated ("chứ" -> "chứu").
+ */
+static void syncKeyStatesWithWord() {
+    int count = _index < MAX_BUFF ? _index : MAX_BUFF;
+    for (int k = 0; k < count; k++) {
+        KeyStates[k] = CHR(k) | (TypingWord[k] & CAPS_MASK);
+    }
+    _stateIndex = (Byte)count;
+}
+
+/**
+ * Vowel group made of the same vowel repeated ("uu", "uuu"...): not a Vietnamese vowel group,
+ * keep the mark on the first vowel instead of moving it while typing.
+ */
+static bool isRepeatedVowelGroup() {
+    if (vowelCount < 2) return false;
+    for (int k = VSI + 1; k <= VEI; k++) {
+        if ((TypingWord[k] & (CHAR_MASK | TONE_MASK | TONEW_MASK)) != (TypingWord[VSI] & (CHAR_MASK | TONE_MASK | TONEW_MASK)))
+            return false;
+    }
+    //"oo" (xoong, boong) has its own rule
+    return !(vowelCount == 2 && CHR(VSI) == KEY_O);
+}
+
+/**
+ * "Gõ dấu tự do" is off: a mark/tone key only works right after the vowel it changes.
+ * Return false if the key must be typed as a normal letter.
+ */
+static bool isMarkKeyPositionValid(const Uint16& data) {
+    if (vFreeMarkPosition || _index == 0)
+        return true;
+    int keyIndex = -1;
+    for (int k = 0; k < 11; k++) {
+        if (ProcessingChar[vInputType][k] == data) {
+            keyIndex = k;
+            break;
+        }
+    }
+    if (keyIndex < 0)
+        return true;
+    Uint16 last = CHR(_index - 1);
+    bool lastIsVowel = !IS_CONSONANT(last);
+    bool vni = (vInputType == vVNI);
+    switch (keyIndex) {
+        case 0: case 1: case 2: case 3: case 4: //tone: s f r x j / 1 2 3 4 5
+            return lastIsVowel;
+        case 5: //Telex a (â) / VNI 6 (â ê ô)
+            return vni ? (last == KEY_A || last == KEY_E || last == KEY_O) : last == KEY_A;
+        case 6: //Telex o (ô)
+            return last == KEY_O;
+        case 7: //Telex e (ê) / VNI 7 (ư ơ)
+            return vni ? (last == KEY_O || last == KEY_U) : last == KEY_E;
+        case 8: { //Telex w (ư ơ ă) / VNI 8 (ă)
+            if (vni)
+                return last == KEY_A;
+            bool hasVowel = false;
+            for (int k = 0; k < _index; k++) {
+                if (!IS_CONSONANT(CHR(k))) {
+                    hasVowel = true;
+                    break;
+                }
+            }
+            //"w" alone (tw -> tư) is a new letter, not a mark
+            return !hasVowel || last == KEY_A || last == KEY_O || last == KEY_U;
+        }
+        case 9: //d (đ) / VNI 9
+            return last == KEY_D;
+        default: //remove mark: z / 0
+            return true;
+    }
+}
+
 void saveWord() {
     //save word history
     if (hCode != vReplaceMaro) {
@@ -722,6 +798,12 @@ void handleModernMark() {
             hBPC = _index - VWSM;
         }
     }
+    
+    //repeated vowel (đuuu): keep mark on the first vowel
+    if (isRepeatedVowelGroup()) {
+        VWSM = VSI;
+        hBPC = _index - VWSM;
+    }
 }
 
 void handleOldMark() {
@@ -747,6 +829,12 @@ void handleOldMark() {
         }
     }
     
+    //repeated vowel (đuuu): keep mark on the first vowel
+    if (isRepeatedVowelGroup()) {
+        VWSM = VSI;
+        hBPC = _index - VWSM;
+    }
+    
     hNCC = hBPC;
 }
 
@@ -759,7 +847,22 @@ void insertMark(const Uint32& markMask, const bool& canModifyFlag) {
     
     findAndCalculateVowel();
     VWSM = 0;
-    
+
+    //trailing repeated vowel ("màyy", "đùuu"): not a Vietnamese vowel group, ignore the repeated
+    //vowels to find the mark position, so the mark stays where it was ("maỳy" before)
+    while (vowelCount > 1 &&
+           (TypingWord[VEI] & (CHAR_MASK | TONE_MASK | TONEW_MASK)) == (TypingWord[VEI - 1] & (CHAR_MASK | TONE_MASK | TONEW_MASK)) &&
+           !(vowelCount == 2 && CHR(VSI) == KEY_O)) { //"oo" (xoong, boong) has its own rule
+        VEI--;
+        vowelCount--;
+    }
+    //"gìi", "gìii": the extra "i" repeats the "i" of "gi", keep the mark on the "i" of "gi" ("giì" before)
+    if (vowelCount == 1 && VSI >= 2 && CHR(VSI) == KEY_I && CHR(VSI - 2) == KEY_G &&
+        (TypingWord[VSI] & (CHAR_MASK | TONE_MASK | TONEW_MASK)) == (TypingWord[VSI - 1] & (CHAR_MASK | TONE_MASK | TONEW_MASK))) {
+        VSI--;
+        VEI = VSI;
+    }
+
     //detect mark position
     if (vowelCount == 1) {
         VWSM = VEI;
@@ -1431,9 +1534,6 @@ void vKeyHandleEvent(const vKeyEvent& event,
                 restoreLastTypingState();
             }
         } else {
-            if (_stateIndex > 0) {
-                _stateIndex--;
-            }
             if (_index > 0){
                 _index--;
                 if (_longWordHelper.size() > 0) {
@@ -1463,6 +1563,15 @@ void vKeyHandleEvent(const vKeyEvent& event,
                 checkGrammar(1);
             }
         }
+        //saved key strokes must match the word on screen
+        syncKeyStatesWithWord();
+        //"upper case first char": only if a dot (+ spaces) is still right before the cursor
+        if (vUpperCaseFirstChar && _spaceCount == 0) {
+            if (_specialChar.size() > 0 && _specialChar.back() == KEY_DOT)
+                _upperCaseStatus = 1;
+            else
+                _upperCaseStatus = 0;
+        }
     } else { //START AND CHECK KEY
         if (_willTempOffEngine) {
             hCode = vDoNothing;
@@ -1483,7 +1592,7 @@ void vKeyHandleEvent(const vKeyEvent& event,
 
         insertState(data, _isCaps); //save state
         
-        if (!IS_SPECIALKEY(data) || tempDisableKey) { //do nothing
+        if (!IS_SPECIALKEY(data) || tempDisableKey || !isMarkKeyPositionValid(data)) { //do nothing
             if (vQuickTelex && IS_QUICK_TELEX_KEY(data)) {
                 handleQuickTelex(data, _isCaps);
                 return;

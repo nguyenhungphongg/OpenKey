@@ -85,7 +85,7 @@ struct vKeyHookState {
 #elif _WIN32
 #include "platforms/win32.h"
 #else
-#include "platforms/mac.h"
+#error "OpenKey hien chi ho tro Windows (OpenKey currently supports Windows only)"
 #endif
 
 //internal engine data

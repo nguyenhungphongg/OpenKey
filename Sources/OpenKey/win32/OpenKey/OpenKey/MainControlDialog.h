@@ -14,8 +14,10 @@ redistribute your new version, it MUST be open source.
 #pragma once
 #include "ModernWindow.h"
 
-#define MAIN_PAGE_COUNT 5
+#define MAIN_PAGE_COUNT 6
 #define PAGE_IME 2
+#define PAGE_APPS 3
+#define WM_REBUILD_APPS_PAGE (WM_APP + 11)
 
 /**
  * Main settings window: sidebar navigation (Windows 11 style) + setting cards
@@ -29,6 +31,8 @@ private:
 private:
 	void buildPages();
 	vector<ui::ItemPtr> buildImePage();
+	vector<ui::ItemPtr> buildAppsPage();
+	void rebuildAppsPage();
 	void selectPage(const int& index);
 	int navHitTest(const POINT& pt);
 	void requestRestartAsAdmin();

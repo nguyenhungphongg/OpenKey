@@ -40,9 +40,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 		break;
 	case WM_SETTINGCHANGE:
 		//Windows light/dark theme changed
-		if (lParam && lstrcmpW((LPCWSTR)lParam, L"ImmersiveColorSet") == 0 && vThemeMode == THEME_SYSTEM) {
-			ui::onThemeSettingChanged();
+		if (lParam && lstrcmpW((LPCWSTR)lParam, L"ImmersiveColorSet") == 0) {
+			if (vThemeMode == THEME_SYSTEM)
+				ui::onThemeSettingChanged();
+			SystemTrayHelper::updateData(); //taskbar may have changed between light and dark
 		}
+		return DefWindowProc(hWnd, message, wParam, lParam);
+	case WM_DISPLAYCHANGE:
+	case WM_DPICHANGED:
+		SystemTrayHelper::updateData(); //redraw the tray icon for the new scale
 		return DefWindowProc(hWnd, message, wParam, lParam);
 	case WM_TRAYMESSAGE: {
 		if (lParam == WM_LBUTTONDBLCLK) {
@@ -95,22 +101,102 @@ HWND SystemTrayHelper::createFakeWindow(const HINSTANCE & hIns) {
 	return hWnd;
 }
 
+static HICON currentTrayIcon = NULL;
+
+//taskbar uses its own light/dark setting ("Choose your default Windows mode")
+static bool taskbarIsLight() {
+	DWORD value = 0, size = sizeof(value);
+	if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+		L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &value, &size) == ERROR_SUCCESS) {
+		return value != 0;
+	}
+	return false;
+}
+
+//small icon size for the DPI of the monitor that has the taskbar
+static int trayIconSize() {
+	HWND taskbar = FindWindowW(L"Shell_TrayWnd", NULL);
+	int dpi = ui::dpiForMonitor(MonitorFromWindow(taskbar, MONITOR_DEFAULTTOPRIMARY));
+	typedef int (WINAPI *fnGetSystemMetricsForDpi)(int, UINT);
+	static fnGetSystemMetricsForDpi f = (fnGetSystemMetricsForDpi)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi");
+	int size = f ? f(SM_CXSMICON, (UINT)dpi) : MulDiv(GetSystemMetrics(SM_CXSMICON), dpi, 96);
+	return size < 16 ? 16 : size;
+}
+
+/**
+ * Draw the tray icon at runtime (sharp at any scale):
+ * - color: rounded square like the app logo (blue for V, gray for E) with a white letter
+ * - monochrome: letter only, white on a dark taskbar, near-black on a light taskbar
+ */
+static HICON createTrayIcon(const bool& viet, const bool& mono) {
+	using namespace Gdiplus;
+	int size = trayIconSize();
+	Bitmap bmp(size, size, PixelFormat32bppARGB);
+	Graphics g(&bmp);
+	g.SetSmoothingMode(SmoothingModeAntiAlias);
+	g.SetPixelOffsetMode(PixelOffsetModeHalf);
+	g.Clear(Color(0, 0, 0, 0));
+
+	REAL s = (REAL)size;
+	if (!mono) {
+		GraphicsPath bg;
+		REAL r = s * 0.46f; //corner diameter
+		bg.AddArc(0.0f, 0.0f, r, r, 180, 90);
+		bg.AddArc(s - r, 0.0f, r, r, 270, 90);
+		bg.AddArc(s - r, s - r, r, r, 0, 90);
+		bg.AddArc(0.0f, s - r, r, r, 90, 90);
+		bg.CloseFigure();
+		LinearGradientBrush brush(PointF(0, 0), PointF(s, s),
+			viet ? Color(255, 37, 99, 235) : Color(255, 100, 108, 122),
+			viet ? Color(255, 6, 182, 212) : Color(255, 148, 156, 168));
+		g.FillPath(&brush, &bg);
+	}
+
+	//letter, centered by its real outline
+	FontFamily family(L"Segoe UI");
+	GraphicsPath letter;
+	StringFormat format(StringFormat::GenericTypographic());
+	letter.AddString(viet ? L"V" : L"E", -1, &family, FontStyleBold, s, PointF(0, 0), &format);
+	RectF bounds;
+	letter.GetBounds(&bounds);
+	REAL target = mono ? s * 0.92f : s * 0.66f;	//letter height
+	REAL scale = target / (bounds.Height > 0 ? bounds.Height : 1);
+	Matrix m;
+	m.Translate(s / 2, s / 2);
+	m.Scale(scale, scale);
+	m.Translate(-(bounds.X + bounds.Width / 2), -(bounds.Y + bounds.Height / 2));
+	letter.Transform(&m);
+
+	Color textColor = !mono ? Color(255, 255, 255, 255)
+		: (taskbarIsLight() ? Color(255, 28, 28, 28) : Color(255, 255, 255, 255));
+	SolidBrush textBrush(textColor);
+	g.FillPath(&textBrush, &letter);
+
+	HICON icon = NULL;
+	bmp.GetHICON(&icon);
+	return icon;
+}
+
 static void loadTrayIcon() {
-	int icon = 0;
-	if (vLanguage) {
-		icon = vUseGrayIcon ? IDI_ICON_STATUS_VIET_10 : IDI_ICON_STATUS_VIET;
-		LoadString(GetModuleHandle(0), IDS_TRAY_TITLE_2, nid.szTip, 128);
+	LoadString(GetModuleHandle(0), vLanguage ? IDS_TRAY_TITLE_2 : IDS_TRAY_TITLE, nid.szTip, 128);
+	HICON icon = createTrayIcon(vLanguage != 0, vUseGrayIcon != 0);
+	if (icon == NULL) {
+		//fallback: icons in resources
+		int res = vLanguage ? (vUseGrayIcon ? IDI_ICON_STATUS_VIET_10 : IDI_ICON_STATUS_VIET)
+			: (vUseGrayIcon ? IDI_ICON_STATUS_ENG_10 : IDI_ICON_STATUS_ENG);
+		nid.hIcon = LoadIcon(GetModuleHandle(0), MAKEINTRESOURCE(res));
+		return;
 	}
-	else {
-		icon = vUseGrayIcon ? IDI_ICON_STATUS_ENG_10 : IDI_ICON_STATUS_ENG;
-		LoadString(GetModuleHandle(0), IDS_TRAY_TITLE, nid.szTip, 128);
-	}
-	nid.hIcon = LoadIcon(GetModuleHandle(0), MAKEINTRESOURCE(icon));
+	nid.hIcon = icon;
 }
 
 void SystemTrayHelper::updateData() {
+	HICON old = currentTrayIcon;
 	loadTrayIcon();
 	Shell_NotifyIcon(NIM_MODIFY, &nid);
+	//icons created at runtime must be destroyed after the tray has the new one
+	currentTrayIcon = nid.hIcon;
+	if (old && old != currentTrayIcon) DestroyIcon(old);
 	if (flyout && flyout->isVisible())
 		flyout->fillData();
 }

@@ -13,6 +13,8 @@ redistribute your new version, it MUST be open source.
 -----------------------------------------------------------*/
 #include "AppDelegate.h"
 #include "UITheme.h"
+#include "AppRules.h"
+#include "GameMode.h"
 
 extern void OnAutoSwitchByIMEChanged();
 
@@ -22,6 +24,7 @@ static AppDelegate* _instance;
 int vLanguage = 1;
 int vInputType = 0;
 int vFreeMark = 0;
+int vFreeMarkPosition = 1; //"go dau tu do": mark keys can be typed anywhere in the word
 int vCodeTable = 0;
 int vCheckSpelling = 1;
 int vUseModernOrthography = 1;
@@ -206,8 +209,11 @@ void AppDelegate::onDefaultConfig() {
 	APP_SET_DATA(vOtherLanguage, 1);
 	APP_SET_DATA(vTempOffOpenKey, 0);
 	APP_SET_DATA(vAutoSwitchByIME, 1);
+	APP_SET_DATA(vGameMode, 1);
 	APP_SET_DATA(vThemeMode, 0);
 	APP_SET_DATA(vAutoRestoreVietnamese, 1);
+	APP_SET_DATA(vFreeMarkPosition, 1);
+	APP_SET_DATA(vUseAppRules, 1);
 	APP_SET_DATA(vFixChromiumBrowser, 0);
 
 	if (mainDialog) {
@@ -265,6 +271,18 @@ void AppDelegate::onMacroTable() {
 		macroDialog->show();
 	} else {
 		macroDialog->bringOnTop();
+	}
+}
+
+void AppDelegate::onSettingsChangedOutside() {
+	if (mainDialog) {
+		mainDialog->fillData();
+	}
+}
+
+void AppDelegate::onMacroDataChanged() {
+	if (macroDialog) {
+		macroDialog->fillData();
 	}
 }
 

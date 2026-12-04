@@ -43,6 +43,8 @@ public: //event
 	void onToggleAutoSwitchByIME();
 
 	void onMacroTable();
+	void onMacroDataChanged();
+	void onSettingsChangedOutside();	//refresh main window after settings changed by OpenKey itself
 	void onConvertTool();
 	void onQuickConvert();
 

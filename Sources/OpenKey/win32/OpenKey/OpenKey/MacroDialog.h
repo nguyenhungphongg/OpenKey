@@ -20,7 +20,7 @@ private:
 	HWND hMacroName = NULL, hMacroContent = NULL, hSearch = NULL;
 	HIMAGELIST rowHeightImageList = NULL;
 	RECT nameBox = { 0 }, contentBox = { 0 }, searchBox = { 0 }, listBox = { 0 }, inputCard = { 0 };
-	ui::ItemPtr addButton, deleteButton, importButton, exportButton, closeButton, autoCapsToggle;
+	ui::ItemPtr addButton, deleteButton, importButton, exportButton, closeButton, autoCapsToggle, importOtherButton;
 
 	vector<vector<Uint32>> keys;
 	vector<string> macroText;

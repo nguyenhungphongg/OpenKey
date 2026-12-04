@@ -59,6 +59,13 @@ extern int vInputType;
  */
 extern int vFreeMark;
 
+/**
+ * Free mark position ("gõ dấu tự do")
+ * 1: mark/tone keys can be typed anywhere in the word: "toio", "toans" (default)
+ * 0: mark/tone keys must be typed right after the vowel they change: "tooi", "toasn"
+ */
+extern int vFreeMarkPosition;
+
 /*
  * 0: Unicode
  * 1: TCVN3 (ABC)

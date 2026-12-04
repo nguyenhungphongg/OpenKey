@@ -193,13 +193,16 @@ namespace ui {
 	}
 
 	void ModernWindow::show() {
-		RECT rc = { 0, 0, S(initialW), S(initialH) };
-		AdjustWindowRectEx(&rc, style, FALSE, exStyle);
-		int w = rc.right - rc.left, h = rc.bottom - rc.top;
-
-		//center on the monitor where the mouse is
+		//size for the monitor where the mouse is (each monitor may have its own scale)
 		POINT pt;
 		GetCursorPos(&pt);
+		windowDpi = dpiForPoint(pt);
+		setDpi(windowDpi);
+		RECT rc = { 0, 0, S(initialW), S(initialH) };
+		adjustWindowRect(rc, style, exStyle, windowDpi);
+		int w = rc.right - rc.left, h = rc.bottom - rc.top;
+
+		//center on that monitor
 		MONITORINFO mi = { sizeof(mi) };
 		GetMonitorInfo(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi);
 		RECT wa = mi.rcWork;
@@ -242,6 +245,7 @@ namespace ui {
 
 	void ModernWindow::relayout() {
 		if (!hDlg) return;
+		if (windowDpi) setDpi(windowDpi);
 		layout();
 		HDC hdc = GetDC(hDlg);
 		layoutList(hdc);
@@ -580,7 +584,7 @@ namespace ui {
 				hover && hoverPart == PART_CONTROL, pressed && pressedPart == PART_CONTROL, enabled);
 			break;
 		case ITEM_LINK:
-			text(hdc, ICON_OPEN_LINK, ctrl, FONT_ICON_SMALL, descColor, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+			text(hdc, it->buttonIcon.empty() ? ICON_OPEN_LINK : it->buttonIcon.c_str(), ctrl, FONT_ICON_SMALL, descColor, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 			break;
 		case ITEM_HOTKEY: {
 			static LPCWSTR chipText[4] = { L"Ctrl", L"Alt", L"Win", L"Shift" };
@@ -769,6 +773,8 @@ namespace ui {
 	}
 
 	LRESULT ModernWindow::wndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
+		//all drawing / layout of this window uses the DPI of its monitor
+		if (windowDpi) setDpi(windowDpi);
 		bool handled = false;
 		LRESULT r = handleMessage(msg, wParam, lParam, handled);
 		if (handled) return r;
@@ -776,6 +782,8 @@ namespace ui {
 
 		switch (msg) {
 		case WM_CREATE: {
+			windowDpi = dpiForWindow(hWnd);
+			setDpi(windowDpi);
 			RECT rc;
 			GetClientRect(hWnd, &rc);
 			clientW = rc.right; clientH = rc.bottom;
@@ -791,9 +799,23 @@ namespace ui {
 		case WM_GETMINMAXINFO: {
 			MINMAXINFO* mmi = (MINMAXINFO*)lParam;
 			RECT rc = { 0, 0, S(minW), S(minH) };
-			AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+			adjustWindowRect(rc, style, exStyle, windowDpi ? windowDpi : dpi());
 			mmi->ptMinTrackSize.x = rc.right - rc.left;
 			mmi->ptMinTrackSize.y = rc.bottom - rc.top;
+			return 0;
+		}
+		case WM_DPICHANGED: {
+			//moved to a monitor with another scale, or the scale was changed in Windows settings
+			int newDpi = HIWORD(wParam);
+			if (newDpi != windowDpi) {
+				windowDpi = newDpi;
+				setDpi(windowDpi);
+				RECT* suggested = (RECT*)lParam;
+				SetWindowPos(hWnd, NULL, suggested->left, suggested->top,
+					suggested->right - suggested->left, suggested->bottom - suggested->top,
+					SWP_NOZORDER | SWP_NOACTIVATE);
+			}
+			relayout();
 			return 0;
 		}
 		case WM_ERASEBKGND:

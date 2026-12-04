@@ -13,6 +13,8 @@ redistribute your new version, it MUST be open source.
 -----------------------------------------------------------*/
 #include "stdafx.h"
 #include "AppDelegate.h"
+#include "AppRules.h"
+#include "GameMode.h"
 
 #pragma comment(lib, "imm32")
 #define IMC_GETOPENSTATUS 0x0005
@@ -42,6 +44,7 @@ extern int vRunWithWindows;
 static HHOOK hKeyboardHook;
 static HHOOK hMouseHook;
 static HWINEVENTHOOK hSystemEvent;
+static HWINEVENTHOOK hTitleEvent;
 static KBDLLHOOKSTRUCT* keyboardData;
 static MSLLHOOKSTRUCT* mouseData;
 static vKeyHookState* pData;
@@ -68,9 +71,44 @@ static bool _hasJustUsedHotKey = false;
 static INPUT backspaceEvent[2];
 static INPUT keyEvent[2];
 
+//game mode: foreground window is a game, send keys with scan codes
+static bool _inGame = false;
+static bool _autoOffByGame = false;	//Vietnamese was turned off because a game is in front
+static HWND _gameWnd = NULL;
+
+/**
+ * Keys the engine understands: letters, digits, punctuation, space and editing / navigation keys
+ */
+static inline bool isEngineKey(const Uint16& vk) {
+	return (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') ||
+		(vk >= VK_OEM_1 && vk <= VK_OEM_3) || (vk >= VK_OEM_4 && vk <= VK_OEM_7) ||
+		vk == VK_SPACE || vk == VK_BACK || vk == VK_RETURN || vk == VK_TAB || vk == VK_ESCAPE ||
+		(vk >= VK_PRIOR && vk <= VK_HELP); //page up/down, end, home, arrows, select, print, execute, snapshot, insert, delete, help
+}
+
+static inline bool isLetterKey(const Uint16& vk) {
+	return vk >= 'A' && vk <= 'Z';
+}
+
+/**
+ * 0: normal, 1: shift, 2: caps lock (engine format).
+ * Caps Lock only changes letters: Shift + 0 is always ")" even when Caps Lock is on.
+ * Before, Shift + Caps Lock gave 0 for every key, so ")" was handled as "0" (remove mark in VNI): PHỎNG) -> PHONG
+ */
+static inline Uint8 capsStatusOf(const Uint16& vk) {
+	bool shift = (_flag & MASK_SHIFT) != 0;
+	bool caps = (_flag & MASK_CAPITAL) != 0;
+	if (!isLetterKey(vk))
+		return shift ? 1 : 0;
+	if (shift && caps) return 0;
+	return shift ? 1 : (caps ? 2 : 0);
+}
+
+
 LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam);
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime);
+VOID CALLBACK titleEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime);
 
 static void startImeStatusTimer();
 static void stopImeStatusTimer();
@@ -80,6 +118,7 @@ void OpenKeyFree() {
 	UnhookWindowsHookEx(hMouseHook);
 	UnhookWindowsHookEx(hKeyboardHook);
 	UnhookWinEvent(hSystemEvent);
+	UnhookWinEvent(hTitleEvent);
 }
 
 void OpenKeyInit() {
@@ -117,6 +156,10 @@ void OpenKeyInit() {
 	APP_GET_DATA(vAutoSwitchByIME, 1);
 	APP_GET_DATA(vThemeMode, 0);
 	APP_GET_DATA(vAutoRestoreVietnamese, 1);
+	APP_GET_DATA(vFreeMarkPosition, 1);
+	APP_GET_DATA(vUseAppRules, 1);
+	appRulesLoad();
+	APP_GET_DATA(vGameMode, 1);
 	APP_GET_DATA(vFixChromiumBrowser, 0);
 
 	//init convert tool
@@ -139,14 +182,14 @@ void OpenKeyInit() {
 	backspaceEvent[0].type = INPUT_KEYBOARD;
 	backspaceEvent[0].ki.dwFlags = 0;
 	backspaceEvent[0].ki.wVk = VK_BACK;
-	backspaceEvent[0].ki.wScan = 0;
+	backspaceEvent[0].ki.wScan = (WORD)MapVirtualKeyW(VK_BACK, MAPVK_VK_TO_VSC);
 	backspaceEvent[0].ki.time = 0;
 	backspaceEvent[0].ki.dwExtraInfo = 1;
 
 	backspaceEvent[1].type = INPUT_KEYBOARD;
 	backspaceEvent[1].ki.dwFlags = KEYEVENTF_KEYUP;
 	backspaceEvent[1].ki.wVk = VK_BACK;
-	backspaceEvent[1].ki.wScan = 0;
+	backspaceEvent[1].ki.wScan = backspaceEvent[0].ki.wScan;
 	backspaceEvent[1].ki.time = 0;
 	backspaceEvent[1].ki.dwExtraInfo = 1;
 
@@ -175,6 +218,8 @@ void OpenKeyInit() {
 	hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyboardHookProcess, hInstance, 0);
 	hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseHookProcess, hInstance, 0);
 	hSystemEvent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL, winEventProcCallback, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+	//window title changes (browser tabs...): for per application settings with a title pattern
+	hTitleEvent = SetWinEventHook(EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE, NULL, titleEventProcCallback, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
 	//check IME status periodically, so OpenKey can switch V/E right after user changes IME mode
 	startImeStatusTimer();
@@ -189,11 +234,52 @@ static void InsertKeyLength(const Uint8& len) {
 	_syncKey.push_back(len);
 }
 
-static inline void prepareKeyEvent(INPUT& input, const Uint16& keycode, const bool& isPress, const DWORD& flag=0) {
+/**
+ * Windows 11 Notepad reads the character of a Unicode key event (VK_PACKET) too late: when several
+ * of them are waiting, all become the last one ("gì" -> "ìì", "Ơi" -> "i"...). Tested: every time with
+ * 2 characters after a backspace. For Notepad, OpenKey posts the characters straight to its edit control
+ * (each message carries its own character): 12/12 correct.
+ */
+static HWND _postTarget = NULL;
+
+static HWND postTargetForFrontApp() {
+	if (!vSendKeyStepByStep) //clipboard mode needs Shift + Insert: keep SendInput
+		return NULL;
+	if (_stricmp(OpenKeyHelper::getLastAppExecuteName().c_str(), "notepad.exe") != 0)
+		return NULL;
+	HWND fg = GetForegroundWindow();
+	GUITHREADINFO info = { sizeof(GUITHREADINFO) };
+	if (fg == NULL || !GetGUIThreadInfo(GetWindowThreadProcessId(fg, NULL), &info))
+		return NULL;
+	return info.hwndFocus;
+}
+
+static void sendEvents(const UINT& count, INPUT* events) {
+	if (_postTarget == NULL || !IsWindow(_postTarget)) {
+		SendInput(count, events, sizeof(INPUT));
+		return;
+	}
+	for (UINT i = 0; i < count; i++) {
+		const KEYBDINPUT& k = events[i].ki;
+		bool up = (k.dwFlags & KEYEVENTF_KEYUP) != 0;
+		if (k.dwFlags & KEYEVENTF_UNICODE) {
+			if (!up) PostMessageW(_postTarget, WM_CHAR, k.wScan, 1);
+		} else {
+			UINT scan = MapVirtualKeyW(k.wVk, MAPVK_VK_TO_VSC);
+			LPARAM lParam = 1 | (scan << 16) | ((k.dwFlags & KEYEVENTF_EXTENDEDKEY) ? (1 << 24) : 0);
+			if (up) lParam |= 0xC0000000;
+			PostMessageW(_postTarget, up ? WM_KEYUP : WM_KEYDOWN, k.wVk, lParam);
+		}
+	}
+}
+
+static inline void prepareKeyEvent(INPUT& input, const Uint16& keycode, const bool& isPress, DWORD flag=0) {
 	input.type = INPUT_KEYBOARD;
-	input.ki.dwFlags = isPress ? flag : flag|KEYEVENTF_KEYUP;
 	input.ki.wVk = keycode;
-	input.ki.wScan = 0;
+	input.ki.wScan = (WORD)MapVirtualKeyW(keycode, MAPVK_VK_TO_VSC);
+	if (_inGame && input.ki.wScan != 0)
+		flag |= KEYEVENTF_SCANCODE; //games using DirectInput / Raw Input only read scan codes
+	input.ki.dwFlags = isPress ? flag : flag|KEYEVENTF_KEYUP;
 	input.ki.time = 0;
 	input.ki.dwExtraInfo = 1;
 }
@@ -209,14 +295,14 @@ static inline void prepareUnicodeEvent(INPUT& input, const Uint16& unicode, cons
 
 static void SendCombineKey(const Uint16& key1, const Uint16& key2, const DWORD& flagKey1=0, const DWORD& flagKey2 = 0) {
 	prepareKeyEvent(keyEvent[0], key1, true, flagKey1);
-	SendInput(1, keyEvent, sizeof(INPUT));
+	sendEvents(1, keyEvent);
 
 	prepareKeyEvent(keyEvent[0], key2, true, flagKey2);
 	prepareKeyEvent(keyEvent[1], key2, false, flagKey2);
-	SendInput(2, keyEvent, sizeof(INPUT));
+	sendEvents(2, keyEvent);
 
 	prepareKeyEvent(keyEvent[0], key1, false, flagKey1);
-	SendInput(1, keyEvent, sizeof(INPUT));
+	sendEvents(1, keyEvent);
 }
 
 static void SendKeyCode(Uint32 data) {
@@ -230,31 +316,31 @@ static void SendKeyCode(Uint32 data) {
 			_newChar = (Uint16)data;
 			prepareKeyEvent(keyEvent[0], _newChar, true);
 			prepareKeyEvent(keyEvent[1], _newChar, false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendEvents(2, keyEvent);
 		} else {
 			prepareUnicodeEvent(keyEvent[0], _newChar, true);
 			prepareUnicodeEvent(keyEvent[1], _newChar, false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendEvents(2, keyEvent);
 		}
 	} else {
 		if (vCodeTable == 0) { //unicode 2 bytes code
 			prepareUnicodeEvent(keyEvent[0], _newChar, true);
 			prepareUnicodeEvent(keyEvent[1], _newChar, false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendEvents(2, keyEvent);
 		} else if (vCodeTable == 1 || vCodeTable == 2 || vCodeTable == 4) { //others such as VNI Windows, TCVN3: 1 byte code
 			_newCharHi = HIBYTE(_newChar);
 			_newChar = LOBYTE(_newChar);
 
 			prepareUnicodeEvent(keyEvent[0], _newChar, true);
 			prepareUnicodeEvent(keyEvent[1], _newChar, false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendEvents(2, keyEvent);
 
 			if (_newCharHi > 32) {
 				if (vCodeTable == 2) //VNI
 					InsertKeyLength(2);
 				prepareUnicodeEvent(keyEvent[0], _newCharHi, true);
 				prepareUnicodeEvent(keyEvent[1], _newCharHi, false);
-				SendInput(2, keyEvent, sizeof(INPUT));
+				sendEvents(2, keyEvent);
 			} else {
 				if (vCodeTable == 2) //VNI
 					InsertKeyLength(1);
@@ -267,18 +353,18 @@ static void SendKeyCode(Uint32 data) {
 			InsertKeyLength(_newCharHi > 0 ? 2 : 1);
 			prepareUnicodeEvent(keyEvent[0], _uniChar[0], true);
 			prepareUnicodeEvent(keyEvent[1], _uniChar[0], false);
-			SendInput(2, keyEvent, sizeof(INPUT));
+			sendEvents(2, keyEvent);
 			if (_newCharHi > 0) {
 				prepareUnicodeEvent(keyEvent[0], _uniChar[1], true);
 				prepareUnicodeEvent(keyEvent[1], _uniChar[1], false);
-				SendInput(2, keyEvent, sizeof(INPUT));
+				sendEvents(2, keyEvent);
 			}
 		}
 	}
 }
 
 static void SendBackspace() {
-	SendInput(2, backspaceEvent, sizeof(INPUT));
+	sendEvents(2, backspaceEvent);
 	if (vSupportMetroApp && OpenKeyHelper::getLastAppExecuteName().compare("ApplicationFrameHost.exe") == 0) {//Metro App
 		SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
 		SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
@@ -286,9 +372,9 @@ static void SendBackspace() {
 	if (IS_DOUBLE_CODE(vCodeTable)) { //VNI or Unicode Compound
 		if (_syncKey.back() > 1) {
 			/*if (!(vCodeTable == 3 && containUnicodeCompoundApp(FRONT_APP))) {
-				SendInput(2, backspaceEvent, sizeof(INPUT));
+				sendEvents(2, backspaceEvent);
 			}*/
-			SendInput(2, backspaceEvent, sizeof(INPUT));
+			sendEvents(2, backspaceEvent);
 			if (vSupportMetroApp && OpenKeyHelper::getLastAppExecuteName().compare("ApplicationFrameHost.exe") == 0) {//Metro App
 				SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
 				SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
@@ -306,7 +392,7 @@ static void SendEmptyCharacter() {
 
 	prepareUnicodeEvent(keyEvent[0], _newChar, true);
 	prepareUnicodeEvent(keyEvent[1], _newChar, false);
-	SendInput(2, keyEvent, sizeof(INPUT));
+	sendEvents(2, keyEvent);
 }
 
 static void SendNewCharString(const bool& dataFromMacro = false) {
@@ -370,7 +456,7 @@ static void SendNewCharString(const bool& dataFromMacro = false) {
 	if (pData->code == vRestore || pData->code == vRestoreAndStartNewSession) { //if is restore
 		if (keyCodeToCharacter(_keycode) != 0) {
 			_newCharSize++;
-			_newCharString[_j++] = keyCodeToCharacter(_keycode | ((_flag & MASK_SHIFT) || (_flag & MASK_CAPITAL) ? CAPS_MASK : 0));
+			_newCharString[_j++] = keyCodeToCharacter(_keycode | (capsStatusOf(_keycode) ? CAPS_MASK : 0));
 		} else {
 			_willSendControlKey = true;
 		}
@@ -503,8 +589,65 @@ static void refreshImeStatus() {
 	}
 }
 
+/*---------------------------------------------------------------------------
+ Game mode: when a full screen game is in front, turn Vietnamese off (W A S D... must not
+ become "ư ă"...), and send keys with scan codes if user turns Vietnamese on to chat.
+ Vietnamese is turned on again when the user leaves the game.
+---------------------------------------------------------------------------*/
+static void setGameSendStyle(const bool& game) {
+	_inGame = game;
+	backspaceEvent[0].ki.dwFlags = game ? KEYEVENTF_SCANCODE : 0;
+	backspaceEvent[1].ki.dwFlags = KEYEVENTF_KEYUP | (game ? KEYEVENTF_SCANCODE : 0);
+}
+
+/**
+ * game: fg is a game window (and game mode is on)
+ * ruleApplied: a per application rule decides the language of this window, don't touch it
+ */
+static void updateGameState(HWND fg, const bool& game, const bool& ruleApplied) {
+	if (game == _inGame && (!game || fg == _gameWnd))
+		return;
+	setGameSendStyle(game);
+	_gameWnd = game ? fg : NULL;
+	if (game) {
+		if (!ruleApplied && vLanguage == 1) {
+			vLanguage = 0;
+			_autoOffByGame = true;
+			AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
+			startNewSession();
+		}
+	} else if (_autoOffByGame) {
+		_autoOffByGame = false;
+		if (vLanguage == 0) {
+			vLanguage = 1;
+			AppDelegate::getInstance()->onInputMethodChangedFromHotKey();
+			startNewSession();
+		}
+	}
+}
+
+static void checkGameState() {
+	HWND fg = GetForegroundWindow();
+	bool game = vGameMode && gameModeIsGameWindow(fg);
+	updateGameState(fg, game, appRulesActive());
+}
+
+/**
+ * Called when user changes the option in the main dialog
+ */
+void OnGameModeChanged() {
+	checkGameState();
+}
+
 static VOID CALLBACK imeTimerProc(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime) {
 	refreshImeStatus();
+	//a game may switch to full screen some time after it is in front: check every second
+	static int tick = 0;
+	if (++tick >= 10) {
+		tick = 0;
+		if (vGameMode || _inGame)
+			checkGameState();
+	}
 }
 
 static VOID CALLBACK imeQuickTimerProc(HWND hwnd, UINT uMsg, UINT_PTR idEvent, DWORD dwTime) {
@@ -540,6 +683,7 @@ void OnAutoSwitchByIMEChanged() {
 
 void switchLanguage() {
 	_autoOffByIME = false; //user changed language manually, respect it
+	_autoOffByGame = false;
 	if (vLanguage == 0)
 		vLanguage = 1;
 	else
@@ -560,16 +704,26 @@ static void SendPureCharacter(const Uint16& ch) {
 	else {
 		prepareUnicodeEvent(keyEvent[0], ch, true);
 		prepareUnicodeEvent(keyEvent[1], ch, false);
-		SendInput(2, keyEvent, sizeof(INPUT));
+		sendEvents(2, keyEvent);
 		if (IS_DOUBLE_CODE(vCodeTable)) {
 			InsertKeyLength(1);
 		}
 	}
 }
 
+/**
+ * "Fix browser autocomplete" types an empty char (U+202F) then deletes it.
+ * Windows 11 Notepad breaks with it: sometimes the word is deleted ("Ơi" becomes "i"),
+ * tested: 8/310 times wrong with the empty char, 0/460 without it.
+ */
+static bool appRejectsEmptyChar() {
+	const string& exe = OpenKeyHelper::getLastAppExecuteName();
+	return _stricmp(exe.c_str(), "notepad.exe") == 0;
+}
+
 static void handleMacro() {
 	//fix autocomplete
-	if (vFixRecommendBrowser) {
+	if (vFixRecommendBrowser && !appRejectsEmptyChar()) {
 		SendEmptyCharacter();
 		pData->backspaceCount++;
 	}
@@ -726,12 +880,26 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 
+	//keys that don't type a character (Caps Lock, F1..F24, numpad, media keys...) must not go to the engine:
+	//before, Caps Lock was inserted into the word as a character, then Vietnamese marks stopped working
+	if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && !isEngineKey(_keycode)) {
+		if (_keycode != VK_CAPITAL) { //Caps Lock doesn't move the cursor: keep the current word
+			startNewSession();
+			if (IS_DOUBLE_CODE(vCodeTable)) _syncKey.clear();
+		}
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
+
+	//where to send the result (Notepad: post to its edit control)
+	if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)
+		_postTarget = postTargetForFrontApp();
+
 	//if is in english mode
 	if (vLanguage == 0) {
 		if (vUseMacro && vUseMacroInEnglishMode && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
 			vEnglishMode(((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) ? vKeyEventState::KeyDown : vKeyEventState::MouseDown),
 				_keycode,
-				(_flag & MASK_SHIFT) || (_flag & MASK_CAPITAL),
+				isLetterKey(_keycode) ? ((_flag & MASK_SHIFT) || (_flag & MASK_CAPITAL)) : (_flag & MASK_SHIFT) != 0,
 				OTHER_CONTROL_KEY);
 
 			if (pData->code == vReplaceMaro) { //handle macro in english mode
@@ -748,7 +916,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		vKeyHandleEvent(vKeyEvent::Keyboard,
 						vKeyEventState::KeyDown,
 						_keycode,
-						(_flag & MASK_SHIFT && _flag & MASK_CAPITAL) ? 0 : (_flag & MASK_SHIFT ? 1 : (_flag & MASK_CAPITAL ? 2 : 0)),
+						capsStatusOf(_keycode),
 						OTHER_CONTROL_KEY);
 		if (pData->code == vDoNothing) { //do nothing
 			if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
@@ -758,7 +926,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 					if (_syncKey.size() > 0) {
 						if (_syncKey.back() > 1 && (vCodeTable == 2 || vCodeTable == 3)) {
 							//send one more backspace
-							SendInput(2, backspaceEvent, sizeof(INPUT));
+							sendEvents(2, backspaceEvent);
 						}
 						_syncKey.pop_back();
 					}
@@ -769,7 +937,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 			return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 		} else if (pData->code == vWillProcess || pData->code == vRestore || pData->code == vRestoreAndStartNewSession) { //handle result signal
 			//fix autocomplete
-			if (vFixRecommendBrowser && pData->extCode != 4) {
+			if (vFixRecommendBrowser && pData->extCode != 4 && !appRejectsEmptyChar()) {
 				if (vFixChromiumBrowser && 
 					std::find(_chromiumBrowser.begin(), _chromiumBrowser.end(), OpenKeyHelper::getLastAppExecuteName()) != _chromiumBrowser.end()) {
 					SendCombineKey(KEY_LEFT_SHIFT, KEY_LEFT, 0, KEYEVENTF_EXTENDEDKEY);
@@ -798,7 +966,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 					}
 				}
 				if (pData->code == vRestore || pData->code == vRestoreAndStartNewSession) {
-					SendKeyCode(_keycode | ((_flag & MASK_CAPITAL) || (_flag & MASK_SHIFT) ? CAPS_MASK : 0));
+					SendKeyCode(_keycode | (capsStatusOf(_keycode) ? CAPS_MASK : 0));
 				}
 				if (pData->code == vRestoreAndStartNewSession) {
 					startNewSession();
@@ -836,7 +1004,37 @@ LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	return CallNextHookEx(hMouseHook, nCode, wParam, lParam);
 }
 
+VOID CALLBACK titleEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime) {
+	if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF || hwnd != GetForegroundWindow())
+		return;
+	if (!appRulesUseTitle())
+		return;
+	appRulesApply(hwnd);
+}
+
+static void smartSwitchOnForeground();
+
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime) {
+	HWND fg = GetForegroundWindow();
+	bool game = vGameMode && gameModeIsGameWindow(fg);
+	//per application settings win over smart switch and game mode
+	if (appRulesApply(fg)) {
+		vTempOffEngine(false);
+		_autoOffByIME = false;
+		_lastImeOn = -1;
+		updateGameState(fg, game, true);
+		return;
+	}
+	//leaving a game: turn Vietnamese on again first, then the new app's remembered language wins
+	if (!game)
+		updateGameState(fg, false, false);
+	smartSwitchOnForeground();
+	//entering a game: after smart switch, so the game is always in English mode
+	if (game)
+		updateGameState(fg, true, false);
+}
+
+static void smartSwitchOnForeground() {
 	//smart switch key
 	if (vUseSmartSwitchKey || vRememberCode) {
 		string& exe = OpenKeyHelper::getFrontMostAppExecuteName();

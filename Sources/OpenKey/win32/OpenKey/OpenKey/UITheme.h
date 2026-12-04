@@ -46,6 +46,7 @@ Modern UI: theme (light/dark), DPI, fonts and drawing helpers.
 #define ICON_FONT			L"\xE8D2"
 #define ICON_TOOL			L"\xE90F"
 #define ICON_KEY			L"\xE8D7"
+#define ICON_GAME			L"\xE7FC"
 
 namespace ui {
 	struct Palette {
@@ -80,7 +81,12 @@ namespace ui {
 	bool isDark();
 	const Palette& pal();
 
-	int dpi();
+	int dpi();								//DPI used for drawing now (set per window)
+	void setDpi(int value);					//switch current DPI (fonts are cached per DPI)
+	int dpiForWindow(HWND hWnd);
+	int dpiForMonitor(HMONITOR monitor);
+	int dpiForPoint(const POINT& pt);
+	void adjustWindowRect(RECT& rc, const DWORD& style, const DWORD& exStyle, const int& dpiValue);
 	inline int S(const int& v) { return MulDiv(v, dpi(), 96); }
 	HFONT font(const FontKind& kind);
 
@@ -100,6 +106,11 @@ namespace ui {
 	void text(HDC hdc, LPCWSTR str, RECT rc, const FontKind& kind, const COLORREF& color, const UINT& flags);
 	SIZE measure(HDC hdc, LPCWSTR str, const FontKind& kind);
 	int measureHeight(HDC hdc, LPCWSTR str, const int& width, const FontKind& kind);
+
+	//OpenKey is running with administrator rights
+	bool isElevated();
+	//small "Admin" pill, vertically centered at centerY; return its width (0 if not elevated)
+	int drawAdminBadge(Gdiplus::Graphics& g, HDC hdc, const int& x, const int& centerY, const int& height);
 
 	//controls
 	void drawToggle(Gdiplus::Graphics& g, const RECT& rc, const bool& on, const bool& hover, const bool& enabled);

@@ -91,24 +91,39 @@ BYTE * OpenKeyHelper::getRegBinary(LPCTSTR key, DWORD& outSize) {
 	return _regData;
 }
 
+//run a console command hidden (unicode path safe)
+static void runHiddenCommand(const wstring& command) {
+	STARTUPINFOW si = { sizeof(si) };
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	PROCESS_INFORMATION pi = { 0 };
+	vector<wchar_t> buffer(command.begin(), command.end());
+	buffer.push_back(0);
+	if (CreateProcessW(NULL, buffer.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+	}
+}
+
 void OpenKeyHelper::registerRunOnStartup(const int& val) {
+	//the path must be quoted: it may contain spaces (D:\My Apps\OpenKey.exe)
+	wstring quotedPath = L"\"" + getFullPath() + L"\"";
 	if (val) {
 		if (vRunAsAdmin) {
-			string path = wideStringToUtf8(getFullPath());
-			char buff[MAX_PATH];
-			sprintf_s(buff, "schtasks /create /sc onlogon /tn OpenKey /rl highest /tr \"%s\" /f", path.c_str());
-			WinExec(buff, SW_HIDE);
+			//schtasks: quotes inside /tr must be escaped with backslash
+			wstring command = L"schtasks.exe /create /sc onlogon /tn OpenKey /rl highest /tr \"\\\"" +
+				getFullPath() + L"\\\"\" /f";
+			runHiddenCommand(command);
 		} else {
 			RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, NULL, KEY_ALL_ACCESS, &hKey);
-			wstring path = getFullPath();
-			RegSetValueEx(hKey, _T("OpenKey"), 0, REG_SZ, (byte*)path.c_str(), ((DWORD)path.size() + 1) * sizeof(TCHAR));
+			RegSetValueEx(hKey, _T("OpenKey"), 0, REG_SZ, (byte*)quotedPath.c_str(), ((DWORD)quotedPath.size() + 1) * sizeof(TCHAR));
 			RegCloseKey(hKey);
 		}
 	} else {
 		RegOpenKeyEx(HKEY_CURRENT_USER, _runOnStartupKeyPath, NULL, KEY_ALL_ACCESS, &hKey);
 		RegDeleteValue(hKey, _T("OpenKey"));
 		RegCloseKey(hKey);
-		WinExec("schtasks /delete  /tn OpenKey /f", SW_HIDE);
+		runHiddenCommand(L"schtasks.exe /delete /tn OpenKey /f");
 	}
 }
 
