@@ -43,6 +43,7 @@ Bộ gõ tiếng Việt nguồn mở cho **Windows**. Đây là bản tùy chỉ
   - Dấu nhảy sai chỗ khi gõ thêm nguyên âm lặp lại: "đùuu", "màyy", "gìii", "tựuu" (trước ra "đuùu", "maỳy", "giìi"...).
   - Sau khi xoá rồi gõ lại thì chữ bị lặp ("chứ" thành "chứu").
   - Phím `"` bị gõ thành `|`.
+  - Kiểu VNI: gõ số sau chữ bị nhảy chữ, ví dụ "đot87" thành "đoơt", "ăn76" thành "ăân", "phôi87" thành "phôơi".
 
 | Chế độ tối | Menu khay |
 |---|---|
