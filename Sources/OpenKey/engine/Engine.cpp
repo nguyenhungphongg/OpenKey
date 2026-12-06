@@ -1277,8 +1277,12 @@ void handleMainKey(const Uint16& data, const bool& isCaps) {
                             break;
                         }
                     }
-                    if ((data == KEY_7 && CHR(VEI) == KEY_A && (VEI-1>=0 ? CHR(VEI-1) != KEY_U : true)) || (data == KEY_8 && (CHR(VEI) == KEY_O || CHR(VEI) == KEY_U)))
+                    if ((data == KEY_7 && CHR(VEI) == KEY_A && (VEI-1>=0 ? CHR(VEI-1) != KEY_U : true)) || (data == KEY_8 && (CHR(VEI) == KEY_O || CHR(VEI) == KEY_U))) {
+                        //key can't be applied here ("o8", "a7"): it is typed as a normal character, so it must
+                        //be stored in the word too, otherwise next keys compute the wrong backspace count
+                        isChanged = false;
                         break;
+                    }
                 }
                 insertW(keyForAEO, isCaps);
             }
