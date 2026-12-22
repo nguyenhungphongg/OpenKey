@@ -34,7 +34,9 @@ enum vKeyInputType {
     vTelex = 0,
     vVNI,
     vSimpleTelex1,
-    vSimpleTelex2
+    vSimpleTelex2,
+    vVIQR,          //' ` ? ~ . ^ ( + dd: keys translated to VNI keys by the engine
+    vCustomInput    //keys chosen by the user (vCustomInputKeys), translated to VNI keys too
 };
 
 typedef unsigned char Byte;

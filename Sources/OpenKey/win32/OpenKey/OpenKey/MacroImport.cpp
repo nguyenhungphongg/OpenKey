@@ -16,6 +16,7 @@ UniKey (ukmacro.txt):  first line is a comment ";...", then "name:content".
 #include <commdlg.h>
 #include <fstream>
 #include <set>
+#include "MessageDialog.h"
 
 struct MacroSource {
 	wstring program;	//EVKey / UniKey
@@ -226,16 +227,6 @@ static void saveMacros() {
 
 #define ID_CHOOSE_FILE 500
 
-//disable sources without macros
-static HRESULT CALLBACK sourceDialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, LONG_PTR data) {
-	if (msg == TDN_CREATED) {
-		vector<int>* disabled = (vector<int>*)data;
-		for (int id : *disabled)
-			SendMessage(hwnd, TDM_ENABLE_RADIO_BUTTON, id, FALSE);
-	}
-	return S_OK;
-}
-
 /**
  * Let the user choose which program to import from (EVKey and UniKey may both be installed)
  * Return false if the user cancelled.
@@ -243,62 +234,49 @@ static HRESULT CALLBACK sourceDialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 static bool chooseSource(HWND owner, MacroSource& source, vector<MacroEntry>& entries) {
 	vector<MacroSource> sources = findMacroSources();
 	vector<vector<MacroEntry>> allEntries;
-	vector<wstring> labels;
-	vector<TASKDIALOG_BUTTON> radios;
-	vector<int> disabled;
-	int defaultId = ID_CHOOSE_FILE;
-
-	for (size_t i = 0; i < sources.size(); i++) {
-		allEntries.push_back(readMacroFile(sources[i]));
-		wchar_t label[MAX_PATH + 128];
-		if (allEntries[i].empty())
-			wsprintfW(label, L"%s  (trống)\n%s", sources[i].program.c_str(), sources[i].path.c_str());
-		else
-			wsprintfW(label, L"%s  -  %d từ gõ tắt\n%s", sources[i].program.c_str(), (int)allEntries[i].size(), sources[i].path.c_str());
-		labels.push_back(label);
-	}
-	labels.push_back(L"Chọn file khác...\nTự chọn file evkmacro.txt (EVKey) hoặc ukmacro.txt (UniKey)");
-	for (size_t i = 0; i < sources.size(); i++) {
-		radios.push_back({ (int)(100 + i), labels[i].c_str() });
-		if (allEntries[i].empty()) disabled.push_back((int)(100 + i));
-		else if (defaultId == ID_CHOOSE_FILE) defaultId = (int)(100 + i);
-	}
-	radios.push_back({ ID_CHOOSE_FILE, labels.back().c_str() });
-
-	TASKDIALOG_BUTTON buttons[] = { { IDOK, L"Tiếp tục" } };
-	TASKDIALOGCONFIG config = { sizeof(config) };
-	config.hwndParent = owner;
-	config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-	config.dwCommonButtons = TDCBF_CANCEL_BUTTON;
-	config.pszWindowTitle = L"Nhập gõ tắt";
-	config.pszMainIcon = TD_INFORMATION_ICON;
-	config.pszMainInstruction = L"Nhập gõ tắt từ bộ gõ khác";
-	config.pszContent = sources.empty()
+	ui::MessageOptions dialog;
+	dialog.windowTitle = L"Nhập gõ tắt";
+	dialog.icon = ui::MSG_INFO;
+	dialog.heading = L"Nhập gõ tắt từ bộ gõ khác";
+	dialog.text = sources.empty()
 		? L"Không tự tìm thấy EVKey hoặc UniKey trên máy. Bạn có thể tự chọn file gõ tắt."
 		: L"Chọn nơi muốn lấy bảng gõ tắt:";
-	config.cButtons = 1;
-	config.pButtons = buttons;
-	config.nDefaultButton = IDOK;
-	config.cRadioButtons = (UINT)radios.size();
-	config.pRadioButtons = radios.data();
-	config.nDefaultRadioButton = defaultId;
-	config.pfCallback = sourceDialogProc;
-	config.lpCallbackData = (LONG_PTR)&disabled;
-
-	int button = 0, radio = 0;
-	if (FAILED(TaskDialogIndirect(&config, &button, &radio, NULL)) || button != IDOK)
+	int defaultChoice = -1;
+	for (size_t i = 0; i < sources.size(); i++) {
+		allEntries.push_back(readMacroFile(sources[i]));
+		ui::MessageChoice c;
+		wchar_t label[128];
+		if (allEntries[i].empty())
+			wsprintfW(label, L"%s  (trống)", sources[i].program.c_str());
+		else
+			wsprintfW(label, L"%s  -  %d từ gõ tắt", sources[i].program.c_str(), (int)allEntries[i].size());
+		c.title = label;
+		c.desc = sources[i].path;
+		c.enabled = !allEntries[i].empty();
+		if (c.enabled && defaultChoice < 0) defaultChoice = (int)i;
+		dialog.choices.push_back(c);
+	}
+	ui::MessageChoice other;
+	other.title = L"Chọn file khác...";
+	other.desc = L"Tự chọn file evkmacro.txt (EVKey) hoặc ukmacro.txt (UniKey)";
+	dialog.choices.push_back(other);
+	dialog.choice = defaultChoice >= 0 ? defaultChoice : (int)sources.size();
+	dialog.buttons = { { IDOK, L"Tiếp tục", true }, { IDCANCEL, L"Hủy", false } };
+	dialog.cancelId = IDCANCEL;
+	if (ui::showMessage(owner, dialog) != IDOK)
 		return false;
 
-	if (radio >= 100 && radio < 100 + (int)sources.size()) {
-		source = sources[radio - 100];
-		entries = allEntries[radio - 100];
+	int radio = dialog.choice;
+	if (radio >= 0 && radio < (int)sources.size()) {
+		source = sources[radio];
+		entries = allEntries[radio];
 		return true;
 	}
 	//choose a file
 	if (!chooseFile(owner, source)) return false;
 	entries = readMacroFile(source);
 	if (entries.empty()) {
-		MessageBoxW(owner, L"File này không có từ gõ tắt nào OpenKey đọc được.", L"Nhập gõ tắt", MB_ICONWARNING);
+		ui::messageBox(owner, L"File này không có từ gõ tắt nào OpenKey đọc được.", L"Nhập gõ tắt", MB_ICONWARNING);
 		return false;
 	}
 	return true;
@@ -321,7 +299,7 @@ bool importMacrosFromOtherIME(HWND owner) {
 			L"• Chọn Yes: giữ dấu chấm (bạn gõ \"%s\" rồi nhấn dấu cách)\n"
 			L"• Chọn No: bỏ dấu chấm (bạn gõ \"%s\" rồi nhấn dấu cách)",
 			entries[0].name.c_str(), entries[0].name.c_str(), entries[0].name.substr(1).c_str());
-		int r = MessageBoxW(owner, msg, L"Nhập gõ tắt", MB_ICONQUESTION | MB_YESNOCANCEL);
+		int r = ui::messageBox(owner, msg, L"Nhập gõ tắt", MB_ICONQUESTION | MB_YESNOCANCEL);
 		if (r == IDCANCEL) return false;
 		removeDot = (r == IDNO);
 	}
@@ -339,7 +317,7 @@ bool importMacrosFromOtherIME(HWND owner) {
 			L"• Chọn Yes: thay bằng nội dung từ %s\n"
 			L"• Chọn No: giữ nội dung đang có trong OpenKey",
 			conflicts, source.program.c_str());
-		int r = MessageBoxW(owner, msg, L"Nhập gõ tắt", MB_ICONQUESTION | MB_YESNOCANCEL);
+		int r = ui::messageBox(owner, msg, L"Nhập gõ tắt", MB_ICONQUESTION | MB_YESNOCANCEL);
 		if (r == IDCANCEL) return false;
 		overwrite = (r == IDYES);
 	}
@@ -361,6 +339,6 @@ bool importMacrosFromOtherIME(HWND owner) {
 
 	wsprintfW(msg, L"Đã nhập gõ tắt từ %s:\n\n• %d từ mới\n• %d từ được cập nhật\n• %d từ giữ nguyên",
 		source.program.c_str(), added, updated, skipped);
-	MessageBoxW(owner, msg, L"Nhập gõ tắt", MB_ICONINFORMATION);
+	ui::messageBox(owner, msg, L"Nhập gõ tắt", MB_ICONINFORMATION);
 	return added + updated > 0;
 }

@@ -16,7 +16,6 @@ redistribute your new version, it MUST be open source.
 
 //shared by About window and "Giới thiệu" page of main window
 vector<ui::ItemPtr> buildAboutItems(HWND* owner);
-void checkForUpdate(HWND owner);
 
 class AboutDialog : public ui::ModernWindow {
 protected:

@@ -25,7 +25,6 @@ private:
 	BaseDialog* mainDialog = NULL, *aboutDialog = NULL, *macroDialog = NULL, *convertDialog = NULL;
 private:
 	bool isDialogMsg(MSG &msg) const;
-	void checkUpdate();
 public:
 	AppDelegate();
 	static AppDelegate* getInstance();
@@ -54,4 +53,13 @@ public: //event
 	void onControlPanel();
 	void onOpenKeyAbout();
 	void onOpenKeyExit();
+	void onAction(const int& action);			//WM_OPENKEY_ACTION: hot keys...
+	void setTypingMechanism(const int& mechanism, HWND owner = NULL);	//0: Hook, 1: TSF
+	void uninstallTsf(HWND owner);
+private:
+	bool checkOtherInstance();	//false: this instance must quit
+	void checkOtherInputMethods();
+	void checkTsf();
+	void blockWindowsLayoutHotkey();
+	bool otherImeDialogShown = false;
 };

@@ -179,8 +179,12 @@
     <ClInclude Include="TrayFlyout.h" />
     <ClInclude Include="MacroImport.h" />
     <ClInclude Include="AppRuleDialog.h" />
+    <ClInclude Include="MessageDialog.h" />
+    <ClInclude Include="CustomInputDialog.h" />
     <ClInclude Include="AppRules.h" />
     <ClInclude Include="GameMode.h" />
+    <ClInclude Include="CaretWord.h" />
+    <ClInclude Include="TsfBridge.h" />
     <ClInclude Include="targetver.h" />
   </ItemGroup>
   <ItemGroup>
@@ -211,8 +215,12 @@
     <ClCompile Include="TrayFlyout.cpp" />
     <ClCompile Include="MacroImport.cpp" />
     <ClCompile Include="AppRuleDialog.cpp" />
+    <ClCompile Include="MessageDialog.cpp" />
+    <ClCompile Include="CustomInputDialog.cpp" />
     <ClCompile Include="AppRules.cpp" />
     <ClCompile Include="GameMode.cpp" />
+    <ClCompile Include="CaretWord.cpp" />
+    <ClCompile Include="TsfBridge.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="OpenKey.rc" />

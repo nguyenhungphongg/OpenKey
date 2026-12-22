@@ -19,6 +19,7 @@ redistribute your new version, it MUST be open source.
 #include <Uxtheme.h>
 #include <algorithm>
 #include <cwctype>
+#include "MessageDialog.h"
 
 #pragma comment(lib, "comctl32.lib")
 
@@ -87,7 +88,7 @@ void MacroDialog::onCreate() {
 	autoCapsToggle = freeToggle(L"Tự động viết hoa theo từ gõ tắt",
 		[]() { return vAutoCapsMacro ? 1 : 0; },
 		[](int v) { APP_SET_DATA(vAutoCapsMacro, v ? 1 : 0); });
-	importOtherButton = freeButton(L"Nhập từ EVKey / UniKey", ICON_DOWNLOAD, false, [this]() {
+	importOtherButton = freeButton(L"Nhập từ EVKey / UniKey", ICON_IMPORT, false, [this]() {
 		if (importMacrosFromOtherIME(hDlg)) fillData();
 	});
 	freeItems = { addButton, deleteButton, importButton, exportButton, closeButton, autoCapsToggle, importOtherButton };
@@ -350,7 +351,7 @@ void MacroDialog::onAddMacroButton() {
 	wstring content = buffer;
 
 	if (name.compare(L"") == 0 || content.compare(L"") == 0) {
-		MessageBox(hDlg, _T("Bạn hãy nhập từ gõ tắt và nội dung đầy đủ!"), _T("OpenKey"), MB_OK | MB_ICONINFORMATION);
+		ui::messageBox(hDlg, _T("Bạn hãy nhập từ gõ tắt và nội dung đầy đủ!"), _T("OpenKey"), MB_OK | MB_ICONINFORMATION);
 		SetFocus(name.empty() ? hMacroName : hMacroContent);
 		return;
 	}
@@ -368,7 +369,7 @@ void MacroDialog::onDeleteMacroButton() {
 	wstring name = buffer;
 
 	if (name.compare(L"") == 0) {
-		MessageBox(hDlg, _T("Bạn hãy chọn từ cần xoá trong danh sách!"), _T("OpenKey"), MB_OK | MB_ICONINFORMATION);
+		ui::messageBox(hDlg, _T("Bạn hãy chọn từ cần xoá trong danh sách!"), _T("OpenKey"), MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 
@@ -394,7 +395,7 @@ void MacroDialog::onImportMacroButton() {
 	ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST;
 
 	if (GetOpenFileName(&ofn) == TRUE) {
-		int msgboxID = MessageBox(
+		int msgboxID = ui::messageBox(
 			hDlg,
 			_T("Bạn có muốn giữ lại dữ liệu hiện tại không?"),
 			_T("Dữ liệu gõ tắt"),

@@ -257,6 +257,8 @@ map<Uint16, vector<vector<Uint16>>> _vowelForMark = {
             {KEY_A, KEY_I},
             {KEY_A, KEY_O},
             {KEY_A, KEY_C, KEY_H}, {KEY_A, KEY_K | END_CONSONANT_MASK},
+            {KEY_A, KEY_K}, //"ăk": Đắk Lắk, Đắk Nông (other vowels: only with vMinorityNames)
+            {KEY_A, KEY_H}, {KEY_A, KEY_L}, {KEY_A, KEY_R}, //only with vMinorityNames: Chư Păh
         }
     }, {
         KEY_O, {
@@ -271,6 +273,7 @@ map<Uint16, vector<vector<Uint16>>> _vowelForMark = {
             {KEY_O, KEY_C},
             {KEY_O, KEY_T},
             {KEY_O, KEY_P},
+            {KEY_O, KEY_K}, {KEY_O, KEY_H}, {KEY_O, KEY_L}, {KEY_O, KEY_R}, //only with vMinorityNames: Ea Rốk, Ngọk
             {KEY_O}
         }
     }, {
@@ -286,6 +289,7 @@ map<Uint16, vector<vector<Uint16>>> _vowelForMark = {
             {KEY_E, KEY_C},
             {KEY_E, KEY_N},
             {KEY_E, KEY_M},
+            {KEY_E, KEY_K}, {KEY_E, KEY_H}, {KEY_E, KEY_L}, {KEY_E, KEY_R}, //only with vMinorityNames: Đạ Tẻh
             {KEY_E}
         }
     }, {
@@ -301,6 +305,7 @@ map<Uint16, vector<vector<Uint16>>> _vowelForMark = {
             {KEY_I, KEY_P},
             {KEY_I, KEY_A},
             {KEY_I, KEY_C},
+            {KEY_I, KEY_K}, {KEY_I, KEY_H}, {KEY_I, KEY_L}, {KEY_I, KEY_R}, //only with vMinorityNames
             {KEY_I},
         }
     }, {
@@ -322,6 +327,7 @@ map<Uint16, vector<vector<Uint16>>> _vowelForMark = {
             { KEY_U, KEY_N},
             { KEY_U, KEY_M},
             { KEY_U, KEY_P},
+            { KEY_U, KEY_K}, { KEY_U, KEY_H}, { KEY_U, KEY_L}, { KEY_U, KEY_R}, //only with vMinorityNames: Krông Búk, Chư Pưh
             { KEY_U}
         }
     }, {
@@ -365,6 +371,16 @@ vector<vector<Uint16>> _consonantTable = {
     { KEY_F | END_CONSONANT_MASK},
     { KEY_W | END_CONSONANT_MASK},
     { KEY_J | END_CONSONANT_MASK},
+};
+
+//beginning consonant clusters of ethnic minority names, only with vMinorityNames (longest first):
+//Krông, Chư Prông, Kon Plông, M'Đrắk, Đắk Djrăng, Kdăm, Hđơk, Đắk R'lấp/Rlấp, Brâu, Hrê, Klơng, Mnông...
+vector<vector<Uint16>> _minorityConsonantTable = {
+    {KEY_D, KEY_J, KEY_R},
+    {KEY_B, KEY_L}, {KEY_B, KEY_R}, {KEY_D, KEY_J}, {KEY_D, KEY_L}, {KEY_D, KEY_R}, {KEY_G, KEY_L}, {KEY_G, KEY_R},
+    {KEY_H, KEY_D}, {KEY_H, KEY_L}, {KEY_H, KEY_M}, {KEY_H, KEY_N}, {KEY_H, KEY_R}, {KEY_J, KEY_R},
+    {KEY_K, KEY_B}, {KEY_K, KEY_D}, {KEY_K, KEY_L}, {KEY_K, KEY_M}, {KEY_K, KEY_P}, {KEY_K, KEY_R}, {KEY_K, KEY_S},
+    {KEY_M, KEY_L}, {KEY_M, KEY_N}, {KEY_P, KEY_L}, {KEY_P, KEY_R}, {KEY_P, KEY_X}, {KEY_R, KEY_L}, {KEY_R, KEY_M},
 };
 
 vector<vector<Uint16>> _endConsonantTable = {

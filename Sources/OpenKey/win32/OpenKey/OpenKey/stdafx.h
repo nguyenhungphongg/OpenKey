@@ -89,3 +89,22 @@ extern int vAutoSwitchByIME;
 extern int vAutoRestoreVietnamese;
 extern int vThemeMode;
 extern int vFixChromiumBrowser;
+extern int vRestoreWordHotKey;		//hot key: restore the current word to the typed keys
+extern int vSwitchMechanismHotKey;	//hot key: Hook <-> TSF
+extern int vFunctionKeyModifiers;	//modifiers (hot key format, key 0xFE) of the function key shortcuts
+extern int vFunctionKeys;			//bit n: shortcut "modifiers + F(n+1)" on
+extern int vFunctionKeyCodeTable;	//code table of the F4 shortcut
+extern int vTypingMechanism;		//0: Hook, 1: TSF
+extern int vWarnOtherIME;			//warn when another Vietnamese input method is running
+void loadCustomInputKeys();			//vCustomInputKeys (engine) <-> registry
+void saveCustomInputKeys();
+
+#define WM_OPENKEY_ACTION (WM_USER + 2020)	//posted to the tray window, wParam: OPENKEY_ACTION_...
+enum {
+	OPENKEY_ACTION_F1 = 1,	//OPENKEY_ACTION_F1 + n: shortcut "modifiers + F(n+1)"
+	OPENKEY_ACTION_SWITCH_MECHANISM = 100,
+	OPENKEY_ACTION_MECHANISM_HOOK,
+	OPENKEY_ACTION_MECHANISM_TSF,
+	OPENKEY_ACTION_CHECK_OTHER_IME,
+	OPENKEY_ACTION_CHECK_TSF,		//at startup: the installed TSF keyboard uses this version's DLL
+};

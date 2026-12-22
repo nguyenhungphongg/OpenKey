@@ -9,6 +9,8 @@ Modern UI: a custom drawn window with "setting cards" (Windows 11 style).
 #include "ModernWindow.h"
 #include "AppDelegate.h"
 #include <windowsx.h>
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
 
 using namespace Gdiplus;
 
@@ -89,6 +91,23 @@ namespace ui {
 		return it;
 	}
 
+	ItemPtr keyBox(const wstring& icon, const wstring& title, const wstring& desc, int* value, std::function<void()> onChanged) {
+		ItemPtr it = std::make_shared<Item>();
+		it->type = ITEM_KEY;
+		it->icon = icon; it->title = title; it->desc = desc;
+		it->hotkey = value; it->onHotkeyChanged = onChanged;
+		return it;
+	}
+
+	//character of a typing key (ITEM_KEY value)
+	static wstring typingKeyLabel(const int& value) {
+		if ((value & 0xFF) == 0) return L"Không có";
+		Uint16 c = keyCodeToCharacter((Uint32)((value & 0xFF) | ((value & 0x800) ? CAPS_MASK : 0)));
+		if (c == 0) return L"?";
+		wchar_t s[2] = { (wchar_t)c, 0 };
+		return s;
+	}
+
 	ItemPtr paragraph(const wstring& textValue) {
 		ItemPtr it = std::make_shared<Item>();
 		it->type = ITEM_TEXT;
@@ -157,6 +176,105 @@ namespace ui {
 	}
 
 	/*---------------- ModernWindow ----------------*/
+	/*------------------- help tooltip -------------------*/
+	#define HELP_TIP_CLASS L"OpenKeyHelpTip"
+	static HWND _tipWnd = NULL;
+	static wstring _tipText;
+	static int _tipDpi = 96;
+	#define TIP_PAD 12
+	#define TIP_MAX_W 380
+
+	static LRESULT CALLBACK helpTipProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+		switch (msg) {
+		case WM_NCHITTEST:
+			return HTTRANSPARENT;
+		case WM_MOUSEACTIVATE:
+			return MA_NOACTIVATE;
+		case WM_ERASEBKGND:
+			return 1;
+		case WM_PAINT: {
+			int oldDpi = dpi();
+			setDpi(_tipDpi);
+			PAINTSTRUCT ps;
+			HDC hdc = BeginPaint(hWnd, &ps);
+			RECT rc;
+			GetClientRect(hWnd, &rc);
+			HDC mem = CreateCompatibleDC(hdc);
+			HBITMAP bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+			HGDIOBJ old = SelectObject(mem, bmp);
+			const Palette& p = pal();
+			fillRect(mem, rc, p.card);
+			{
+				Graphics g(mem);
+				g.SetSmoothingMode(SmoothingModeAntiAlias);
+				RECT br = { 0, 0, rc.right - 1, rc.bottom - 1 };
+				strokeRound(g, br, 0.0f, p.cardBorder);
+			}
+			RECT ir = { S(TIP_PAD), S(TIP_PAD), S(TIP_PAD) + S(18), S(TIP_PAD) + measure(mem, L"Ag", FONT_BODY).cy };
+			text(mem, ICON_INFO, ir, FONT_ICON_SMALL, p.accent, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+			RECT tr = { S(TIP_PAD) + S(26), S(TIP_PAD), rc.right - S(TIP_PAD), rc.bottom - S(TIP_PAD) };
+			text(mem, _tipText.c_str(), tr, FONT_BODY, p.text, DT_WORDBREAK | DT_LEFT | DT_NOPREFIX);
+			BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+			SelectObject(mem, old);
+			DeleteObject(bmp);
+			DeleteDC(mem);
+			EndPaint(hWnd, &ps);
+			setDpi(oldDpi);
+			return 0;
+		}
+		}
+		return DefWindowProc(hWnd, msg, wParam, lParam);
+	}
+
+	void hideHelpTip() {
+		if (_tipWnd) {
+			DestroyWindow(_tipWnd);
+			_tipWnd = NULL;
+		}
+	}
+
+	void showHelpTip(HWND owner, const RECT& anchor, const wstring& textValue) {
+		if (_tipWnd && _tipText == textValue) return;
+		hideHelpTip();
+		static bool registered = false;
+		HINSTANCE inst = GetModuleHandle(NULL);
+		if (!registered) {
+			WNDCLASSEXW wc = { sizeof(wc) };
+			wc.style = CS_DROPSHADOW;
+			wc.lpfnWndProc = helpTipProc;
+			wc.hInstance = inst;
+			wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+			wc.lpszClassName = HELP_TIP_CLASS;
+			RegisterClassExW(&wc);
+			registered = true;
+		}
+		_tipText = textValue;
+		_tipDpi = dpi();
+		//size: wrap at TIP_MAX_W
+		HDC hdc = GetDC(NULL);
+		int maxText = S(TIP_MAX_W) - S(TIP_PAD) * 2 - S(26);
+		SIZE one = measure(hdc, textValue.c_str(), FONT_BODY);
+		int textW = min((int)one.cx + S(2), maxText);
+		int textH = measureHeight(hdc, textValue.c_str(), textW, FONT_BODY);
+		ReleaseDC(NULL, hdc);
+		int w = textW + S(TIP_PAD) * 2 + S(26), h = textH + S(TIP_PAD) * 2;
+
+		MONITORINFO mi = { sizeof(mi) };
+		GetMonitorInfo(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mi);
+		RECT wa = mi.rcWork;
+		int x = anchor.left - S(TIP_PAD);
+		int y = anchor.bottom + S(6);
+		if (y + h > wa.bottom) y = anchor.top - S(6) - h;
+		if (x + w > wa.right) x = wa.right - w;
+		if (x < wa.left) x = wa.left;
+		_tipWnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, HELP_TIP_CLASS, L"",
+			WS_POPUP, x, y, w, h, owner, NULL, inst, NULL);
+		if (!_tipWnd) return;
+		DWORD corner = 3; //DWMWCP_ROUNDSMALL (Windows 11)
+		DwmSetWindowAttribute(_tipWnd, 33, &corner, sizeof(corner));
+		ShowWindow(_tipWnd, SW_SHOWNOACTIVATE);
+	}
+
 	ModernWindow::ModernWindow(const HINSTANCE& hInstance, const wstring& title, const int& w, const int& h, const bool& resizable)
 		: BaseDialog(hInstance, 0) {
 		windowTitle = title;
@@ -188,7 +306,7 @@ namespace ui {
 			registered[popup ? 1 : 0] = true;
 		}
 		hDlg = CreateWindowExW(exStyle, cls, windowTitle.c_str(), style,
-			x, y, w, h, NULL, NULL, hInstance, this);
+			x, y, w, h, ownerWnd, NULL, hInstance, this);
 		return hDlg != NULL;
 	}
 
@@ -254,6 +372,11 @@ namespace ui {
 		InvalidateRect(hDlg, NULL, FALSE);
 	}
 
+	//width of the "Xoá phím" button of a hotkey
+	static int hotkeyClearWidth(HDC hdc) {
+		return measure(hdc, L"Xoá phím", FONT_BODY).cx + S(48);
+	}
+
 	void ModernWindow::layout() {
 		listRect = { 0, S(16), clientW, clientH };
 		listPadding = S(24);
@@ -266,6 +389,11 @@ namespace ui {
 		Item* prev = NULL;
 		for (ItemPtr& p : items) {
 			Item* it = p.get();
+			if (it->visible && !it->visible()) { //hidden: no place, never painted or hit
+				it->rc = { 0, 0, 0, 0 };
+				it->ctrl = { 0, 0, 0, 0 };
+				continue;
+			}
 			int pad = S(CARD_PAD);
 			int textLeft = left + pad + (it->icon.empty() ? 0 : S(ICON_COL));
 			int h = 0;
@@ -300,11 +428,14 @@ namespace ui {
 					cw = max(S(110), (int)measure(hdc, it->buttonText.c_str(), FONT_BODY).cx + S(36));
 				} else if (it->type == ITEM_LINK) {
 					cw = S(20);
+				} else if (it->type == ITEM_KEY) {
+					cw = S(KEYBOX_W);
 				}
 				int hotkeyExtra = 0;
 				if (it->type == ITEM_HOTKEY) {
 					if (!it->options.empty()) hotkeyExtra += S(it->controlWidth > 0 ? it->controlWidth : 260) + S(8);
 					if (it->onDelete) hotkeyExtra += S(CONTROL_H) + S(8);
+					if (it->hotkeySwitchable) hotkeyExtra += hotkeyClearWidth(hdc) + S(TOGGLE_W) + S(20);
 				}
 				int textRight = (it->type == ITEM_HOTKEY) ? right - pad - hotkeyExtra : right - pad - cw - S(16);
 				int textW = max(S(80), textRight - textLeft);
@@ -323,8 +454,13 @@ namespace ui {
 						cx += S(CHIP_W) + S(6);
 					}
 					cx += S(4);
-					it->parts[5] = { cx, cy, cx + S(KEYBOX_W), cy + S(CHIP_H) };	//key box
-					cx += S(KEYBOX_W) + S(16);
+					if (it->modifiersOnly) {
+						it->parts[5] = { 0 };
+						cx += S(12);
+					} else {
+						it->parts[5] = { cx, cy, cx + S(KEYBOX_W), cy + S(CHIP_H) };	//key box
+						cx += S(KEYBOX_W) + S(16);
+					}
 					if (it->hotkeyBeep) {
 						int bw = measure(hdc, L"Âm báo", FONT_BODY).cx + S(48);
 						it->parts[4] = { cx, cy, cx + bw, cy + S(CHIP_H) };
@@ -339,6 +475,15 @@ namespace ui {
 					if (it->onDelete) {
 						it->parts[7] = { tx - S(CONTROL_H), ty, tx, ty + S(CONTROL_H) };
 						tx -= S(CONTROL_H) + S(8);
+					}
+					it->parts[8] = it->parts[9] = { 0 };
+					if (it->hotkeySwitchable) {
+						int cw2 = hotkeyClearWidth(hdc);
+						it->parts[9] = { tx - cw2, ty, tx, ty + S(CONTROL_H) };
+						tx -= cw2 + S(12);
+						int tgy = ty + (S(CONTROL_H) - S(TOGGLE_H)) / 2;
+						it->parts[8] = { tx - S(TOGGLE_W), tgy, tx, tgy + S(TOGGLE_H) };
+						tx -= S(TOGGLE_W) + S(8);
 					}
 					if (!it->options.empty()) {
 						int dw = S(it->controlWidth > 0 ? it->controlWidth : 260);
@@ -406,7 +551,7 @@ namespace ui {
 		int dy = listRect.top - scrollPos;
 		for (ItemPtr& p : items) {
 			Item* it = p.get();
-			if (it->rc.bottom + dy < listRect.top || it->rc.top + dy > listRect.bottom)
+			if (IsRectEmpty(&it->rc) || it->rc.bottom + dy < listRect.top || it->rc.top + dy > listRect.bottom)
 				continue;
 			paintItem(hdc, g, it, dy);
 		}
@@ -525,12 +670,24 @@ namespace ui {
 		if (it->type == ITEM_HOTKEY) {
 			textRight = rc.right - pad;
 			if (!it->options.empty()) textRight = ctrl.left - S(16);
+			else if (it->hotkeySwitchable) textRight = it->parts[8].left - S(16);
 			else if (it->onDelete) textRight = it->parts[7].left - S(16);
 		}
 		int descH = it->desc.empty() ? 0 : measureHeight(hdc, it->desc.c_str(), textRight - textLeft, FONT_CAPTION) + S(2);
 		int blockH = titleH + descH;
 		int ty = (it->type == ITEM_HOTKEY) ? rc.top + pad : rc.top + ((rc.bottom - rc.top) - blockH) / 2;
 		RECT tr = { textLeft, ty, textRight, ty + titleH };
+		if (!it->help.empty()) {
+			//"?" right after the title
+			int iconW = S(22);
+			tr.right -= iconW;
+			int tw = measure(hdc, it->title.c_str(), FONT_BODY).cx;
+			int hx = min((int)tr.left + tw + S(4), (int)tr.right);
+			RECT hr = { hx, tr.top, hx + iconW, tr.bottom };
+			bool hh = hover && hoverPart == PART_HELP;
+			text(hdc, ICON_HELP, hr, FONT_ICON_SMALL, hh ? p.accent : p.text2, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+			it->helpRc = { hr.left, hr.top - dy, hr.right, hr.bottom - dy };
+		}
 		text(hdc, it->title.c_str(), tr, FONT_BODY, titleColor, DT_SINGLELINE | DT_LEFT | DT_END_ELLIPSIS);
 		if (!it->desc.empty()) {
 			RECT dr = { textLeft, ty + titleH + S(2), textRight, ty + blockH };
@@ -586,34 +743,51 @@ namespace ui {
 		case ITEM_LINK:
 			text(hdc, it->buttonIcon.empty() ? ICON_OPEN_LINK : it->buttonIcon.c_str(), ctrl, FONT_ICON_SMALL, descColor, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 			break;
+		case ITEM_KEY: {
+			bool focused = (focusHotkey == it);
+			bool kh = hover && hoverPart == PART_KEYBOX;
+			card(g, ctrl, p.input, focused ? p.accent : (kh ? p.text2 : p.controlBorder), (float)S(4));
+			if (focused) {
+				RECT line = { ctrl.left + S(4), ctrl.bottom - S(2), ctrl.right - S(4), ctrl.bottom };
+				fillRound(g, line, (float)S(1), p.accent);
+			}
+			wstring label = focused ? L"Nhấn một phím..." : typingKeyLabel(*it->hotkey);
+			text(hdc, label.c_str(), ctrl, focused ? FONT_CAPTION : FONT_BODY_STRONG, focused ? p.text2 : titleColor,
+				DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+			break;
+		}
 		case ITEM_HOTKEY: {
 			static LPCWSTR chipText[4] = { L"Ctrl", L"Alt", L"Win", L"Shift" };
 			static int chipMask[4] = { 0x100, 0x200, 0x400, 0x800 };
 			int value = *it->hotkey;
+			bool keysOn = !it->hotkeySwitchable || (value & HOTKEY_DISABLED) == 0;
 			for (int i = 0; i < 4; i++) {
 				RECT cr = offset(it->parts[i], dy);
 				bool on = (value & chipMask[i]) != 0;
-				bool h = hover && hoverPart == PART_CHIP_CTRL + i;
-				if (on) fillRound(g, cr, (float)S(4), h ? p.accentHover : p.accent);
+				bool h = keysOn && hover && hoverPart == PART_CHIP_CTRL + i;
+				if (on && keysOn) fillRound(g, cr, (float)S(4), h ? p.accentHover : p.accent);
+				else if (on) fillRound(g, cr, (float)S(4), p.controlBorder);
 				else card(g, cr, h ? p.controlHover : p.control, p.controlBorder, (float)S(4));
-				text(hdc, chipText[i], cr, on ? FONT_BODY_STRONG : FONT_BODY, on ? p.accentText : p.text,
-					DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+				text(hdc, chipText[i], cr, on ? FONT_BODY_STRONG : FONT_BODY,
+					!keysOn ? p.textDisabled : (on ? p.accentText : p.text), DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 			}
 			//key box
+			if (!it->modifiersOnly) {
 			RECT kr = offset(it->parts[5], dy);
 			bool focused = (focusHotkey == it);
-			bool kh = hover && hoverPart == PART_KEYBOX;
+			bool kh = keysOn && hover && hoverPart == PART_KEYBOX;
 			card(g, kr, p.input, focused ? p.accent : (kh ? p.text2 : p.controlBorder), (float)S(4));
 			if (focused) {
 				RECT line = { kr.left + S(4), kr.bottom - S(2), kr.right - S(4), kr.bottom };
 				fillRound(g, line, (float)S(1), p.accent);
 			}
 			wstring label = focused ? L"Nhấn một phím..." : keyName((unsigned short)((value >> 24) & 0xFF));
-			text(hdc, label.c_str(), kr, focused ? FONT_CAPTION : FONT_BODY_STRONG, focused ? p.text2 : p.text,
+			text(hdc, label.c_str(), kr, focused ? FONT_CAPTION : FONT_BODY_STRONG, focused ? p.text2 : (keysOn ? p.text : p.textDisabled),
 				DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 			//plus signs between chips & key box
 			RECT plus = { it->parts[3].right, kr.top, kr.left, kr.bottom };
 			text(hdc, L"+", plus, FONT_BODY, p.text2, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+			}
 			//action dropdown
 			if (!it->options.empty()) {
 				bool dh = hover && hoverPart == PART_CONTROL;
@@ -624,6 +798,14 @@ namespace ui {
 				text(hdc, val, vr, FONT_BODY, p.text, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
 				RECT cr = { ctrl.right - S(30), ctrl.top, ctrl.right - S(10), ctrl.bottom };
 				text(hdc, ICON_CHEVRON_DOWN, cr, FONT_ICON_SMALL, p.text2, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+			}
+			if (it->hotkeySwitchable) {
+				RECT tg = offset(it->parts[8], dy);
+				drawToggle(g, tg, keysOn, hover && hoverPart == PART_HOTKEY_TOGGLE, true);
+				RECT cb = offset(it->parts[9], dy);
+				bool empty = (value & ~(0x8000 | HOTKEY_DISABLED)) == (int)0xFE0000FE;
+				drawButton(g, hdc, cb, L"Xoá phím", ICON_CLOSE, false, hover && hoverPart == PART_HOTKEY_CLEAR,
+					pressedItem == it && hoverPart == PART_HOTKEY_CLEAR, !empty);
 			}
 			if (it->onDelete) {
 				RECT dr = offset(it->parts[7], dy);
@@ -676,18 +858,43 @@ namespace ui {
 			if (it->type == ITEM_SEGMENT) {
 				for (size_t i = 0; i < it->options.size() && i < 8; i++)
 					if (PtInRect(&it->parts[i], cp)) part = PART_SEGMENT0 + (int)i;
+			} else if (it->type == ITEM_KEY) {
+				if (PtInRect(&it->ctrl, cp)) part = PART_KEYBOX;
 			} else if (it->type == ITEM_HOTKEY) {
 				for (int i = 0; i < 4; i++)
 					if (PtInRect(&it->parts[i], cp)) part = PART_CHIP_CTRL + i;
 				if (it->hotkeyBeep && PtInRect(&it->parts[4], cp)) part = PART_CHIP_BEEP;
-				if (PtInRect(&it->parts[5], cp)) part = PART_KEYBOX;
+				if (!it->modifiersOnly && PtInRect(&it->parts[5], cp)) part = PART_KEYBOX;
 				if (!it->options.empty() && PtInRect(&it->ctrl, cp)) part = PART_CONTROL;
 				if (it->onDelete && PtInRect(&it->parts[7], cp)) part = PART_DELETE;
+				if (it->hotkeySwitchable) {
+					RECT tg = it->parts[8];
+					InflateRect(&tg, S(4), S(6));
+					if (PtInRect(&tg, cp)) part = PART_HOTKEY_TOGGLE;
+					if (PtInRect(&it->parts[9], cp)) part = PART_HOTKEY_CLEAR;
+					//keys are off: chips & key box do nothing
+					if ((*it->hotkey & HOTKEY_DISABLED) && part >= PART_CHIP_CTRL && part <= PART_KEYBOX) part = PART_ROW;
+				}
 			} else if (PtInRect(&it->ctrl, cp)) {
 				part = PART_CONTROL;
 			}
+			if (!it->help.empty()) {
+				RECT hr = it->helpRc;
+				InflateRect(&hr, S(4), S(4));
+				if (PtInRect(&hr, cp)) part = PART_HELP;
+			}
 			return;
 		}
+	}
+
+	void ModernWindow::showItemHelp(Item* it) {
+		if (!it || it->help.empty()) return;
+		RECT hr = offset(it->helpRc, listRect.top - scrollPos);
+		POINT a = { hr.left, hr.top }, b = { hr.right, hr.bottom };
+		ClientToScreen(hDlg, &a);
+		ClientToScreen(hDlg, &b);
+		RECT anchor = { a.x, a.y, b.x, b.y };
+		showHelpTip(hDlg, anchor, it->help);
 	}
 
 	void ModernWindow::showDropdown(Item* it) {
@@ -715,6 +922,10 @@ namespace ui {
 
 	void ModernWindow::activate(Item* it, const int& part) {
 		HWND hWnd = hDlg;
+		if (part == PART_HELP) {
+			showItemHelp(it);
+			return;
+		}
 		if (!it->isEnabled()) return;
 		switch (it->type) {
 		case ITEM_TOGGLE:
@@ -730,6 +941,12 @@ namespace ui {
 			break;
 		case ITEM_BUTTON:
 			if (part == PART_CONTROL && it->onClick) it->onClick();
+			break;
+		case ITEM_KEY:
+			if (part == PART_KEYBOX) {
+				focusHotkey = (focusHotkey == it) ? NULL : it;
+				SetFocus(hDlg);
+			}
 			break;
 		case ITEM_FREE_BUTTON:
 		case ITEM_FREE_TILE:
@@ -749,6 +966,15 @@ namespace ui {
 			} else if (part == PART_DELETE && it->onDelete) {
 				it->onDelete();
 				return; //item list may be rebuilt
+			} else if (part == PART_HOTKEY_TOGGLE) {
+				*it->hotkey ^= HOTKEY_DISABLED;
+				if (focusHotkey == it) focusHotkey = NULL;
+				if (it->onHotkeyChanged) it->onHotkeyChanged();
+			} else if (part == PART_HOTKEY_CLEAR) {
+				//no key at all ("Không có"), keep the on/off state
+				*it->hotkey = (int)0xFE0000FE | (*it->hotkey & HOTKEY_DISABLED);
+				if (focusHotkey == it) focusHotkey = NULL;
+				if (it->onHotkeyChanged) it->onHotkeyChanged();
 			}
 			break;
 		}
@@ -866,12 +1092,16 @@ namespace ui {
 			if (it != hoverItem || part != hoverPart) {
 				hoverItem = it; hoverPart = part;
 				InvalidateRect(hWnd, NULL, FALSE);
+				if (part == PART_HELP && it) showItemHelp(it);
+				else hideHelpTip();
 			}
 			bool clickable = it != NULL && it->isEnabled() &&
 				(it->type != ITEM_BUTTON || part == PART_CONTROL) &&
 				(it->type != ITEM_SEGMENT || part >= PART_SEGMENT0) &&
-				(it->type != ITEM_HOTKEY || part != PART_ROW);
+				(it->type != ITEM_HOTKEY || part != PART_ROW) &&
+				(it->type != ITEM_KEY || part == PART_KEYBOX);
 			SetCursor(LoadCursor(NULL, clickable ? IDC_HAND : IDC_ARROW));
+			if (part == PART_HELP) SetCursor(LoadCursor(NULL, IDC_HELP));
 			if (!it) onMouseMoveBackground(pt);
 			return 0;
 		}
@@ -880,6 +1110,7 @@ namespace ui {
 			break;
 		case WM_MOUSELEAVE:
 			trackingMouse = false;
+			hideHelpTip();
 			if (hoverItem || hoverPart) {
 				hoverItem = NULL; hoverPart = PART_NONE;
 				InvalidateRect(hWnd, NULL, FALSE);
@@ -931,6 +1162,7 @@ namespace ui {
 			return 0;
 		}
 		case WM_MOUSEWHEEL: {
+			hideHelpTip();
 			int delta = GET_WHEEL_DELTA_WPARAM(wParam);
 			scrollTo(scrollPos - delta * S(90) / WHEEL_DELTA);
 			POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
@@ -945,6 +1177,28 @@ namespace ui {
 			return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
 		case WM_KEYDOWN:
 		case WM_SYSKEYDOWN:
+			if (focusHotkey && focusHotkey->type == ITEM_KEY) {
+				UINT vk = (UINT)wParam;
+				if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN)
+					return 0;
+				if (vk == VK_ESCAPE || vk == VK_RETURN) {
+					focusHotkey = NULL;
+				} else {
+					int code = -1;
+					if (vk == VK_BACK || vk == VK_DELETE) code = 0;
+					else if (vk != VK_SPACE && vk < 0x100 && keyCodeToCharacter((Uint32)vk) != 0) {
+						bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+						code = (int)vk | (shift && !(vk >= 'A' && vk <= 'Z') ? 0x800 : 0);
+					}
+					if (code >= 0) {
+						*focusHotkey->hotkey = code;
+						if (focusHotkey->onHotkeyChanged) focusHotkey->onHotkeyChanged();
+						focusHotkey = NULL;
+					}
+				}
+				InvalidateRect(hWnd, NULL, FALSE);
+				return 0;
+			}
 			if (focusHotkey) {
 				UINT vk = (UINT)wParam;
 				if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN)
@@ -966,8 +1220,9 @@ namespace ui {
 					else if (keyCodeToCharacter((Uint32)vk) != 0) code = (int)vk;
 					if (code >= 0) {
 						int& v = *focusHotkey->hotkey;
-						if (focusHotkey->anyKey && code != 0xFE) {
+						if (focusHotkey->anyKey && code != 0xFE && !noModifier) {
 							//record held modifiers too: user can press "Alt + Caps Lock" directly
+							//(only a key without modifiers: keep the chips chosen before)
 							v &= ~0xF00;
 							if (GetKeyState(VK_CONTROL) & 0x8000) v |= 0x100;
 							if (GetKeyState(VK_MENU) & 0x8000) { v |= 0x200; swallowAltUp = true; }
@@ -1027,6 +1282,7 @@ namespace ui {
 			onClose();
 			return 0;
 		case WM_DESTROY:
+			hideHelpTip();
 			unregisterWindow(hWnd);
 			return 0;
 		}

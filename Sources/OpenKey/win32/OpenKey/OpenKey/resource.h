@@ -3,6 +3,7 @@
 // Used by OpenKey.rc
 //
 #define IDI_APP_ICON                    1
+#define IDR_ICON_FONT                   148
 #define IDC_MYICON                      2
 #define IDOK2                           2
 #define IDBUTTON_OK                     2

@@ -34,6 +34,9 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 // remains consistent on all systems.
 IDI_APP_ICON            ICON                    "icon.ico"
 
+// Lucide icons (ISC license, see OpenKeyIcons-LICENSE.txt), subset used by OpenKey
+IDR_ICON_FONT           RCDATA                  "OpenKeyIcons.ttf"
+
 IDI_ICON_STATUS_VIET    ICON                    "StatusViet.ico"
 
 IDI_ICON_STATUS_ENG     ICON                    "StatusEng.ico"

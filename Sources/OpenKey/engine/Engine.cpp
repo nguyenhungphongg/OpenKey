@@ -35,8 +35,36 @@ static Uint16 ProcessingChar[][11] = {
     {KEY_S, KEY_F, KEY_R, KEY_X, KEY_J, KEY_A, KEY_O, KEY_E, KEY_W, KEY_D, KEY_Z}, //Telex
     {KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_6, KEY_7, KEY_8, KEY_9, KEY_0}, //VNI
     {KEY_S, KEY_F, KEY_R, KEY_X, KEY_J, KEY_A, KEY_O, KEY_E, KEY_W, KEY_D, KEY_Z}, //Simple Telex 1
-    {KEY_S, KEY_F, KEY_R, KEY_X, KEY_J, KEY_A, KEY_O, KEY_E, KEY_W, KEY_D, KEY_Z} //Simple Telex 2
+    {KEY_S, KEY_F, KEY_R, KEY_X, KEY_J, KEY_A, KEY_O, KEY_E, KEY_W, KEY_D, KEY_Z}, //Simple Telex 2
+    {KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_6, KEY_7, KEY_8, KEY_9, KEY_0}, //VIQR (handled as VNI)
+    {KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_6, KEY_7, KEY_8, KEY_9, KEY_0}  //custom (handled as VNI)
 };
+
+/*----------------------------------------------------------------------------------------------------------
+ VIQR and custom input types: each key with an action is translated to the VNI key of this action
+ (1..5 marks, 6 circumflex, 7 horn, 8 breve, 9 đ, 0 remove mark) and the engine works as VNI.
+ Digits typed as normal characters get LITERAL_DIGIT_FLAG (not VNI keys). Keys the engine gives back
+ (restore, key that can't be applied) are translated back to the typed keys.
+ ----------------------------------------------------------------------------------------------------------*/
+#define LITERAL_DIGIT_FLAG 0x200
+int vCustomInputKeys[CUSTOM_INPUT_ACTION_COUNT] = {
+    KEY_S, KEY_F, KEY_R, KEY_X, KEY_J, KEY_Z, 0, 0, 0, KEY_W, KEY_D, KEY_A, KEY_E, KEY_O
+};
+const int vCustomInputPresets[3][CUSTOM_INPUT_ACTION_COUNT] = {
+    { KEY_S, KEY_F, KEY_R, KEY_X, KEY_J, KEY_Z, 0, 0, 0, KEY_W, KEY_D, KEY_A, KEY_E, KEY_O }, //Telex
+    { KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_0, KEY_6, KEY_7, KEY_8, 0, KEY_9, 0, 0, 0 }, //VNI
+    { KEY_QUOTE, KEY_BACKQUOTE, KEY_SLASH | CUSTOM_INPUT_SHIFT, KEY_BACKQUOTE | CUSTOM_INPUT_SHIFT, KEY_DOT, 0,
+      KEY_6 | CUSTOM_INPUT_SHIFT, KEY_EQUALS | CUSTOM_INPUT_SHIFT, KEY_9 | CUSTOM_INPUT_SHIFT, 0, KEY_D, 0, 0, 0 }, //VIQR
+};
+static const Uint16 _actionVniKey[CUSTOM_INPUT_ACTION_COUNT] = {
+    KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_0, KEY_6, KEY_7, KEY_8, KEY_7, KEY_9, KEY_6, KEY_6, KEY_6
+};
+static int _vniKeyOrigin[10] = { 0 }; //typed key (| CUSTOM_INPUT_SHIFT) of the last translated VNI key 0..9
+static bool _translatingInput = false;
+
+static inline bool isTranslatedInputType(const int& type) {
+    return type == vVIQR || type == vCustomInput;
+}
 
 #define IS_KEY_Z(key) (ProcessingChar[vInputType][10] == key)
 #define IS_KEY_D(key) (ProcessingChar[vInputType][9] == key)
@@ -93,6 +121,9 @@ static Uint32 KeyStates[MAX_BUFF];
 static Byte _stateIndex = 0;
 
 static bool tempDisableKey = false;
+//word length when a double mark key restored the word ("a33" -> "a3") and disabled the next marks.
+//Deleting back before it enables marks again (needed when spell checking is off: nothing else resets it)
+static int _tempDisableIndex = -1;
 static int capsElem;
 static int key;
 static int markElem;
@@ -173,6 +204,15 @@ bool _spellingFlag = false;
 bool _spellingVowelOK = false;
 Byte _spellingEndIndex = 0;
 
+//quick end consonant "k" -> "ch", "h" -> "nh" only where "ch" / "nh" can be used: after "a", "e", "ê", "i", "y"
+//("ăk" stays "ăk": Đắk Lắk; "ơk", "ôk", "uk", "ưh"... too: ethnic minority names)
+static bool canQuickEndToCHNH(const Uint32& vowelData) {
+    Uint16 vowel = vowelData & CHAR_MASK;
+    if (vowel == KEY_A)
+        return !(vowelData & (TONE_MASK | TONEW_MASK));
+    return vowel == KEY_E || vowel == KEY_I || vowel == KEY_Y;
+}
+
 void checkSpelling(const bool& forceCheckVowel=false) {
     _spellingOK = false;
     _spellingVowelOK = true;
@@ -184,8 +224,24 @@ void checkSpelling(const bool& forceCheckVowel=false) {
     
     if (_spellingEndIndex > 0) {
         j = 0;
+        //ethnic minority names: consonant clusters (Krông, Chư Prông, M'Đrắk, Kdăm...)
+        bool minorityCluster = false;
+        if (vMinorityNames && _spellingEndIndex >= 2 && IS_CONSONANT(CHR(0))) {
+            for (i = 0; i < _minorityConsonantTable.size(); i++) {
+                vector<Uint16>& cluster = _minorityConsonantTable[i];
+                if (_spellingEndIndex < (int)cluster.size())
+                    continue;
+                for (j = 0; j < (int)cluster.size() && cluster[j] == CHR(j); j++);
+                if (j == (int)cluster.size()) {
+                    minorityCluster = true;
+                    break;
+                }
+            }
+            if (!minorityCluster)
+                j = 0;
+        }
         //Check first consonant
-        if (IS_CONSONANT(CHR(0))) {
+        if (!minorityCluster && IS_CONSONANT(CHR(0))) {
             for (i = 0; i < _consonantTable.size(); i++) {
                 _spellingFlag = false;
                 if (_spellingEndIndex < _consonantTable[i].size())
@@ -193,7 +249,7 @@ void checkSpelling(const bool& forceCheckVowel=false) {
                 for (j = 0; j < _consonantTable[i].size(); j++) {
                     if (_spellingEndIndex > j &&
                         (_consonantTable[i][j] & ~(vQuickStartConsonant ? END_CONSONANT_MASK : 0)) != CHR(j) &&
-                        (_consonantTable[i][j] & ~(vAllowConsonantZFWJ ? CONSONANT_ALLOW_MASK : 0)) != CHR(j)) {
+                        (_consonantTable[i][j] & ~((vAllowConsonantZFWJ || vMinorityNames) ? CONSONANT_ALLOW_MASK : 0)) != CHR(j)) {
                         _spellingFlag = true;
                         break;
                     }
@@ -269,12 +325,57 @@ void checkSpelling(const bool& forceCheckVowel=false) {
                 }
             }
             
-            //limit: end consonant "ch", "t" can not use with "~", "`", "?"
-            if (_spellingOK) {
-                if (_index >= 3 && CHR(_index-1) == KEY_H && CHR(_index-2) == KEY_C && !((TypingWord[_index-3] & MARK1_MASK) || (TypingWord[_index-3] & MARK5_MASK) || !(TypingWord[_index-3] & MARK_MASK))) {
-                    _spellingOK = false;
-                } else if (_index >= 2 && CHR(_index-1) == KEY_T && !((TypingWord[_index-2] & MARK1_MASK) || (TypingWord[_index-2] & MARK5_MASK) || !(TypingWord[_index-2] & MARK_MASK))) {
-                    _spellingOK = false;
+            //quick end consonant "k", "h" that can't be "ch", "nh" here ("ăk", "ơk"...): it is a normal "k", "h"
+            if (_spellingOK && vQuickEndConsonant && k + 1 == _spellingEndIndex &&
+                (CHR(k) == KEY_K || CHR(k) == KEY_H) && !canQuickEndToCHNH(TypingWord[k - 1])) {
+                _spellingOK = false;
+            }
+            
+            //"ăk": Tây Nguyên place names (Đắk Lắk, Đắk Nông, Đắk Mil)
+            if (!_spellingOK && k - VSI == 1 && k + 1 == _spellingEndIndex && CHR(k) == KEY_K &&
+                (TypingWord[VSI] & (CHAR_MASK | TONE_MASK | TONEW_MASK)) == (KEY_A | TONEW_MASK)) {
+                _spellingOK = true;
+            }
+            
+            //ethnic minority names: end consonant "k", "h", "l", "r" (Krông Búk, Chư Păh, Ea Tul, Ia Dêr)
+            if (!_spellingOK && vMinorityNames && k + 1 == _spellingEndIndex &&
+                (CHR(k) == KEY_K || CHR(k) == KEY_H || CHR(k) == KEY_L || CHR(k) == KEY_R)) {
+                _spellingOK = true;
+            }
+            
+            if (_spellingOK && k < _spellingEndIndex) {
+                Uint16 end1 = CHR(k), end2 = (k + 1 < _spellingEndIndex) ? CHR(k + 1) : 0;
+                bool quickCHNH = vQuickEndConsonant && !end2 && canQuickEndToCHNH(TypingWord[k - 1]);
+                bool endCH = (end1 == KEY_C && end2 == KEY_H) || (quickCHNH && end1 == KEY_K);
+                bool endNH = (end1 == KEY_N && end2 == KEY_H) || (quickCHNH && end1 == KEY_H);
+                bool endNG = (end1 == KEY_N && end2 == KEY_G) || (vQuickEndConsonant && end1 == KEY_G && !end2);
+                bool endC = end1 == KEY_C && !end2;
+                bool endP = end1 == KEY_P && !end2;
+                bool endT = end1 == KEY_T && !end2;
+                bool endK = end1 == KEY_K && !end2;
+                
+                //end consonant "c", "ch", "p", "t", "k" can not use with "~", "`", "?" (also when the mark was typed before: "lafc")
+                if (endCH || endC || endP || endT || endK) {
+                    for (ii = 0; ii < _spellingEndIndex; ii++) {
+                        if (TypingWord[ii] & (MARK2_MASK | MARK3_MASK | MARK4_MASK)) {
+                            _spellingOK = false;
+                            break;
+                        }
+                    }
+                }
+                
+                //rhymes that don't exist (same as UniKey): "ơc", "ơng", "ơch", "ơnh", "ưp", "ưch", "ưnh", "ăch", "ănh", "âch", "ânh"
+                if (_spellingOK && k - VSI == 1 && !vMinorityNames) { //(ethnic minority names have them: Klơng)
+                    Uint32 vowel = TypingWord[VSI] & (CHAR_MASK | TONE_MASK | TONEW_MASK);
+                    if (vowel == (KEY_O | TONEW_MASK)) {
+                        _spellingOK = !(endC || endCH || endNH || endNG);
+                    } else if (vowel == (KEY_U | TONEW_MASK)) {
+                        _spellingOK = !(endP || endCH || endNH);
+                    } else if (vowel == (KEY_A | TONEW_MASK) && end1 == KEY_K && !end2) {
+                        _spellingOK = true; //"ăk" (with quick end consonant "k" is "ch", but "ăch" doesn't exist)
+                    } else if (vowel == (KEY_A | TONEW_MASK) || vowel == (KEY_A | TONE_MASK)) {
+                        _spellingOK = !(endCH || endNH);
+                    }
                 }
             }
         }
@@ -385,10 +486,44 @@ void insertState(const Uint16& keyCode, const bool& isCaps) {
  * key strokes of another length, then characters are lost or duplicated ("chứ" -> "chứu").
  */
 static void syncKeyStatesWithWord() {
-    int count = _index < MAX_BUFF ? _index : MAX_BUFF;
-    for (int k = 0; k < count; k++) {
-        KeyStates[k] = CHR(k) | (TypingWord[k] & CAPS_MASK);
+    //rebuild the keys of each character with the current input type: "đôi" -> d9o6i (VNI) / ddooi (Telex),
+    //marks are typed at the end of the word: "đỗi" -> d9o6i4. Before, only letters were kept ("doi"),
+    //then restoring a wrong word lost its marks: "đôi" + "44" -> "doi4" instead of "d9o6i4"
+    bool vni = (vInputType == vVNI);
+    Uint32 markKey = 0;
+    int count = 0;
+    #define PUSH_KEY(K) do { if (count < MAX_BUFF) KeyStates[count++] = (K); } while (0)
+    for (int k = 0; k < _index && k < MAX_BUFF; k++) {
+        Uint32 data = TypingWord[k];
+        Uint16 ch = CHR(k);
+        Uint32 caps = data & CAPS_MASK;
+        if (data & CHAR_CODE_MASK) { //not a key (should not happen): keep as it is
+            PUSH_KEY(data);
+            continue;
+        }
+        if ((data & STANDALONE_MASK) && !vni && (data & TONEW_MASK) && ch == KEY_U) {
+            PUSH_KEY(KEY_W | caps); //"w" alone -> "ư"
+        } else {
+            PUSH_KEY(ch | caps);
+            if (data & TONE_MASK) {
+                if (vni) PUSH_KEY(ch == KEY_D ? KEY_9 : KEY_6);
+                else PUSH_KEY(ch | caps); //aa ee oo dd
+            } else if (data & TONEW_MASK) {
+                if (vni) PUSH_KEY(ch == KEY_A ? KEY_8 : KEY_7);
+                else PUSH_KEY(KEY_W | caps); //aw ow uw
+            }
+        }
+        switch (data & MARK_MASK) {
+            case MARK1_MASK: markKey = ProcessingChar[vInputType][0]; break;
+            case MARK2_MASK: markKey = ProcessingChar[vInputType][1]; break;
+            case MARK3_MASK: markKey = ProcessingChar[vInputType][2]; break;
+            case MARK4_MASK: markKey = ProcessingChar[vInputType][3]; break;
+            case MARK5_MASK: markKey = ProcessingChar[vInputType][4]; break;
+        }
     }
+    if (markKey)
+        PUSH_KEY(markKey);
+    #undef PUSH_KEY
     _stateIndex = (Byte)count;
 }
 
@@ -535,10 +670,26 @@ void startNewSession() {
     hBPC = 0;
     hNCC = 0;
     tempDisableKey = false;
+    _tempDisableIndex = -1;
     _stateIndex = 0;
     _hasHandledMacro = false;
     _hasHandleQuickConsonant = false;
     _longWordHelper.clear();
+}
+
+/**
+ * The text before the cursor changed without the engine (Ctrl + Backspace, cursor moved, other field...):
+ * forget the words typed before too. startNewSession() keeps them so Backspace can go back into the previous
+ * word, but here they are not before the cursor any more: Backspace brought back a word that wasn't there,
+ * then the next mark key deleted the characters really there ("22" + Backspace + "o6i" -> "ồiôi").
+ */
+void vResetTyping() {
+    startNewSession();
+    _typingStatesData.clear();
+    _typingStates.clear();
+    _specialChar.clear();
+    _spaceCount = 0;
+    hMacroKey.clear();
 }
 
 void checkCorrectVowel(vector<vector<Uint16>>& charset, int& i, int& k, const Uint16& markKey) {
@@ -558,12 +709,26 @@ void checkCorrectVowel(vector<vector<Uint16>>& charset, int& i, int& k, const Ui
             break;
     }
     
-    //limit mark for end consonant: "C", "T"
+    //limit mark for end consonant "c", "ch", "p", "t": only "sắc" and "nặng" ("lạc", "hợp"; not "hõp", "huỳch")
     if (isCorect && charset[i].size() > 1 && (IS_KEY_F(markKey) || IS_KEY_X(markKey) || IS_KEY_R(markKey))) {
-        if (charset[i][1] == KEY_C || charset[i][1] == KEY_T) {
-            isCorect = false;
-        } else if (charset[i].size() > 2 && (charset[i][2] == KEY_T)) {
-            isCorect = false;
+        for (j = 1; j < (int)charset[i].size(); j++) {
+            Uint16 endKey = charset[i][j] & ~END_CONSONANT_MASK;
+            if (endKey == KEY_C || endKey == KEY_T || endKey == KEY_P || endKey == KEY_K) {
+                isCorect = false;
+                break;
+            }
+        }
+    }
+    
+    //end consonant "k", "h", "l", "r" (not a quick end consonant): "ăk" (Đắk Lắk) always,
+    //the others only for ethnic minority names (Krông Búk, Ea Rốk, Đạ Tẻh)
+    //(only a vowel + one of these consonants: "nh", "ch" also end with "h")
+    if (isCorect && charset[i].size() == 2) {
+        Uint16 lastKey = charset[i].back();
+        if (lastKey == KEY_K || lastKey == KEY_H || lastKey == KEY_L || lastKey == KEY_R) {
+            bool isAK = lastKey == KEY_K && charset[i][0] == KEY_A && (TypingWord[_index - 2] & TONEW_MASK);
+            if (!isAK && !vMinorityNames)
+                isCorect = false;
         }
     }
     
@@ -815,7 +980,10 @@ void handleOldMark() {
     hBPC = (_index - VWSM);
     
     //rule 2
-    if (vowelCount == 3 || (VEI + 1 < _index && IS_CONSONANT(CHR(VEI + 1)) && canHasEndConsonant())) {
+    //(3 vowels: Vietnamese groups start with o / u / i / y: "oai", "uya", "uyu", "oeo"... Not "lại" + "u": the mark
+    //stayed on "a" with modern orthography but went to "i" here: "laịu")
+    bool glideFirst = CHR(VSI) == KEY_O || CHR(VSI) == KEY_U || CHR(VSI) == KEY_I || CHR(VSI) == KEY_Y;
+    if ((vowelCount == 3 && glideFirst) || (VEI + 1 < _index && IS_CONSONANT(CHR(VEI + 1)) && canHasEndConsonant())) {
         VWSM = VSI + 1;
         hBPC = _index - VWSM;
     }
@@ -937,7 +1105,10 @@ void insertAOE(const Uint16& data, const bool& isCaps) {
     findAndCalculateVowel();
     
     //remove W tone
+    int toneWRemovedFrom = -1;
     for (ii = VSI; ii <= VEI; ii++) {
+        if ((TypingWord[ii] & TONEW_MASK) && toneWRemovedFrom < 0)
+            toneWRemovedFrom = ii;
         TypingWord[ii] &= ~TONEW_MASK;
     }
     
@@ -968,6 +1139,11 @@ void insertAOE(const Uint16& data, const bool& isCaps) {
             hData[_index - 1 - ii] = GET(TypingWord[ii]);
         }
     }
+    //a vowel before the changed one lost its horn ("ươ" + "o" -> "uô", was "ưô" on screen): send it again too
+    for (ii = ii - 1; toneWRemovedFrom >= 0 && ii >= toneWRemovedFrom; ii--) {
+        hBPC++;
+        hData[_index - 1 - ii] = GET(TypingWord[ii]);
+    }
     hNCC = hBPC;
 }
 
@@ -987,12 +1163,20 @@ void insertW(const Uint16& data, const bool& isCaps) {
         
         if (((TypingWord[VSI] & TONEW_MASK) && (TypingWord[VSI+1] & TONEW_MASK)) ||
             ((TypingWord[VSI] & TONEW_MASK) && CHR(VSI+1) == KEY_I) ||
-            ((TypingWord[VSI] & TONEW_MASK) && CHR(VSI+1) == KEY_A)){
+            ((TypingWord[VSI] & TONEW_MASK) && CHR(VSI+1) == KEY_A) ||
+            ((TypingWord[VSI] & TONEW_MASK) && CHR(VSI) == KEY_U && CHR(VSI+1) == KEY_U)){ //"đưu" + 7 -> "đuu7" (like "đưa" + 7)
             //restore and disable temporary
             hCode = vRestore;
             
             for (ii = VSI; ii < _index; ii++) {
-                TypingWord[ii] &= ~TONEW_MASK;
+                if ((TypingWord[ii] & STANDALONE_MASK) && (TypingWord[ii] & TONEW_MASK) && CHR(ii) == KEY_U &&
+                    !(TypingWord[ii] & MARK_MASK)) {
+                    //"ư" typed with "w" alone goes back to "w" ("wuw" -> "wuw", not "uuw"; "wiw" -> "wiw", not "uiw")
+                    //(with a mark: "w" can't keep it, stays "ù")
+                    TypingWord[ii] = KEY_W | (TypingWord[ii] & CAPS_MASK);
+                } else {
+                    TypingWord[ii] &= ~TONEW_MASK;
+                }
                 hData[_index - 1 - ii] = GET(TypingWord[ii]) & ~STANDALONE_MASK;
             }
             isRestoredW = true;
@@ -1086,7 +1270,11 @@ void insertW(const Uint16& data, const bool& isCaps) {
     }
 }
 
+//this key added a standalone character ("w" -> "ư"): it is not on the screen yet
+static bool _standaloneInserted = false;
+
 void reverseLastStandaloneChar(const Uint32& keyCode, const bool& isCaps) {
+    _standaloneInserted = true;
     hCode = vWillProcess;
     hBPC = 0;
     hNCC = 1;
@@ -1096,7 +1284,7 @@ void reverseLastStandaloneChar(const Uint32& keyCode, const bool& isCaps) {
 }
 
 void checkForStandaloneChar(const Uint16& data, const bool& isCaps, const Uint32& keyWillReverse) {
-    if (CHR(_index - 1) == keyWillReverse && TypingWord[_index - 1] & TONEW_MASK) {
+    if (_index > 0 && CHR(_index - 1) == keyWillReverse && TypingWord[_index - 1] & TONEW_MASK) {
         hCode = vWillProcess;
         hBPC = 1;
         hNCC = 1;
@@ -1341,6 +1529,132 @@ void vTempOffEngine(const bool& off) {
     _willTempOffEngine = off;
 }
 
+static inline bool isLetterKeyCode(const Uint16& key) {
+    return key >= KEY_A && key <= KEY_Z;
+}
+
+static inline bool isDigitKeyCode(const Uint16& key) {
+    return key >= KEY_0 && key <= KEY_9;
+}
+
+//nearest vowel of the word (from the end) among the given keys, 0: none
+static Uint16 nearestVowelOf(const Uint16& v1, const Uint16& v2, const Uint16& v3) {
+    for (int n = _index - 1; n >= 0; n--) {
+        Uint16 c = CHR(n);
+        if (c == v1 || c == v2 || c == v3) return c;
+    }
+    return 0;
+}
+
+static bool wordHasVowel() {
+    for (int n = 0; n < _index; n++) {
+        Uint16 c = CHR(n);
+        if (c == KEY_A || c == KEY_E || c == KEY_I || c == KEY_O || c == KEY_U || c == KEY_Y) return true;
+    }
+    return false;
+}
+
+static bool wordHasMark() {
+    for (int n = 0; n < _index; n++)
+        if (TypingWord[n] & MARK_MASK) return true;
+    return false;
+}
+
+//typed key -> VNI key of its action (VIQR / custom input type)
+static void translateInputKey(Uint16& data, Uint8& capsStatus) {
+    const int* keys = (vInputType == vVIQR) ? vCustomInputPresets[2] : vCustomInputKeys;
+    bool letter = isLetterKeyCode(data);
+    bool shift = capsStatus == 1;
+    int action = -1;
+    for (int a = 0; a < CUSTOM_INPUT_ACTION_COUNT; a++) {
+        int k = keys[a];
+        if (k == 0 || (k & 0xFF) != data) continue;
+        if (!letter && ((k & CUSTOM_INPUT_SHIFT) != 0) != shift) continue;
+        action = a;
+        break;
+    }
+    Uint16 vniKey = 0;
+    //a symbol is a mark only in a word with a vowel and no mark yet ("." after "nh" or "học" ends the sentence)
+    if (action >= 0 && _index > 0 && !tempDisableKey && (letter || action == 10 || wordHasVowel()) &&
+        (letter || action > 4 || !wordHasMark())) {
+        vniKey = _actionVniKey[action];
+        if (action == 9) { //horn or breve: by the vowel
+            Uint16 v = nearestVowelOf(KEY_A, KEY_O, KEY_U);
+            vniKey = (v == KEY_A) ? KEY_8 : (v != 0 ? KEY_7 : 0);
+        } else if (action >= 11) { //circumflex of one vowel
+            Uint16 want = (action == 11) ? KEY_A : (action == 12 ? KEY_E : KEY_O);
+            if (nearestVowelOf(KEY_A, KEY_E, KEY_O) != want) vniKey = 0;
+        }
+    }
+    if (vniKey != 0) {
+        _vniKeyOrigin[vniKey - KEY_0] = data | (!letter && shift ? CUSTOM_INPUT_SHIFT : 0);
+        if (letter) {
+            if (capsStatus == 1) capsStatus = 2; //caps kept, but "Shift + digit" is not a word break here
+        } else {
+            capsStatus = 0;
+        }
+        data = vniKey;
+        return;
+    }
+    if (isDigitKeyCode(data) && !shift && _index > 0)
+        data |= LITERAL_DIGIT_FLAG; //a normal character, not a VNI key
+}
+
+//VNI key (or literal digit) given back by the engine -> typed key
+static Uint32 untranslateInputKey(const Uint32& value) {
+    if (value & CHAR_CODE_MASK)
+        return value;
+    Uint16 code = (Uint16)(value & CHAR_MASK);
+    Uint32 caps = value & CAPS_MASK;
+    Uint32 others = value & ~(Uint32)(CHAR_MASK | CAPS_MASK);
+    if ((code & LITERAL_DIGIT_FLAG) && (code & ~(LITERAL_DIGIT_FLAG | 0xFF)) == 0 && isDigitKeyCode(code & 0xFF))
+        return others | (code & 0xFF) | caps;
+    if (isDigitKeyCode(code)) {
+        int origin = _vniKeyOrigin[code - KEY_0];
+        if (origin == 0)
+            return value;
+        Uint16 key = (Uint16)(origin & 0xFF);
+        if (isLetterKeyCode(key))
+            return others | key | caps;
+        return others | key | ((origin & CUSTOM_INPUT_SHIFT) ? CAPS_MASK : 0);
+    }
+    return value;
+}
+
+static inline Uint32 macroKeyOf(const Uint32& value) {
+    return _translatingInput ? untranslateInputKey(value) : value;
+}
+
+static void untranslateOutput() {
+    for (int n = 0; n < hNCC && n < MAX_BUFF; n++)
+        hData[n] = untranslateInputKey(hData[n]);
+}
+
+bool vRestoreWord() {
+    if (_index == 0 || _stateIndex == 0)
+        return false;
+    bool changed = _stateIndex != _index;
+    for (ii = 0; ii < _index && !changed; ii++) {
+        if ((TypingWord[ii] & (MARK_MASK | TONE_MASK | TONEW_MASK)) || (TypingWord[ii] & CHAR_MASK) != (KeyStates[ii] & CHAR_MASK))
+            changed = true;
+    }
+    if (!changed)
+        return false;
+    hCode = vWillProcess;
+    hExt = 0;
+    hBPC = _index;
+    hNCC = _stateIndex;
+    for (i = 0; i < _stateIndex; i++) {
+        TypingWord[i] = KeyStates[i];
+        hData[_stateIndex - 1 - i] = KeyStates[i];
+    }
+    _index = _stateIndex;
+    tempDisableKey = true; //the next keys of this word stay as typed
+    if (isTranslatedInputType(vInputType))
+        untranslateOutput();
+    return true;
+}
+
 bool checkQuickConsonant() {
     if (_index <= 1) return false;
     l = 0;
@@ -1361,7 +1675,8 @@ bool checkQuickConsonant() {
         }
         if (vQuickEndConsonant &&
             (_index-2 >= 0 && !IS_CONSONANT(CHR(_index-2))) &&
-            _quickEndConsonant.find(CHR(_index-1)) != _quickEndConsonant.end()) {
+            _quickEndConsonant.find(CHR(_index-1)) != _quickEndConsonant.end() &&
+            !((CHR(_index-1) == KEY_K || CHR(_index-1) == KEY_H) && !canQuickEndToCHNH(TypingWord[_index-2]))) { //"ăk" stays "ăk" (Đắk Lắk): "ăch" doesn't exist
             hCode = vRestore;
             if (l == 1) {
                 hNCC++;
@@ -1413,16 +1728,16 @@ void vEnglishMode(const vKeyEventState& state, const Uint16& data, const bool& i
             _willTempOffEngine = false;
         } else {
             if (!_willTempOffEngine)
-                hMacroKey.push_back(data | (isCaps ? CAPS_MASK : 0));
+                hMacroKey.push_back(macroKeyOf(data | (isCaps ? CAPS_MASK : 0)));
         }
     }
 }
 
-void vKeyHandleEvent(const vKeyEvent& event,
-                     const vKeyEventState& state,
-                     const Uint16& data,
-                     const Uint8& capsStatus,
-                     const bool& otherControlKey) {
+static void keyHandleEvent(const vKeyEvent& event,
+                           const vKeyEventState& state,
+                           const Uint16& data,
+                           const Uint8& capsStatus,
+                           const bool& otherControlKey) {
     _isCaps = (capsStatus == 1 || //shift
                capsStatus == 2); //caps lock
     if ((IS_NUMBER_KEY(data) && capsStatus == 1)
@@ -1452,6 +1767,7 @@ void vKeyHandleEvent(const vKeyEvent& event,
         if (!_isCharKeyCode) { //clear all line cache
             _specialChar.clear();
             _typingStates.clear();
+            _spaceCount = 0; //(click, Ctrl + key...) the spaces typed before may not be before the cursor
         } else { //check and save current word
             if (_spaceCount > 0) {
                 saveWord(KEY_SPACE, _spaceCount);
@@ -1474,7 +1790,7 @@ void vKeyHandleEvent(const vKeyEvent& event,
         //insert key for macro function
         if (vUseMacro) {
             if (_isCharKeyCode) {
-                hMacroKey.push_back(data | (_isCaps ? CAPS_MASK : 0));
+                hMacroKey.push_back(macroKeyOf(data | (_isCaps ? CAPS_MASK : 0)));
             } else {
                 hMacroKey.clear();
             }
@@ -1549,6 +1865,11 @@ void vKeyHandleEvent(const vKeyEvent& event,
                     _longWordHelper.pop_back();
                     _index++;
                 }
+                if (tempDisableKey && _tempDisableIndex > 0 && _index < _tempDisableIndex) {
+                    //the key typed by the restore is deleted ("Ha3" -> "Ha"): marks work again
+                    tempDisableKey = false;
+                    _tempDisableIndex = -1;
+                }
                 if (vCheckSpelling)
                     checkSpelling();
             }
@@ -1595,6 +1916,7 @@ void vKeyHandleEvent(const vKeyEvent& event,
         }
 
         insertState(data, _isCaps); //save state
+        _standaloneInserted = false;
         
         if (!IS_SPECIALKEY(data) || tempDisableKey || !isMarkKeyPositionValid(data)) { //do nothing
             if (vQuickTelex && IS_QUICK_TELEX_KEY(data)) {
@@ -1615,7 +1937,9 @@ void vKeyHandleEvent(const vKeyEvent& event,
         }
 
         if (!vFreeMark && !IS_KEY_D(data)) {
-            if (hCode == vDoNothing) {
+            //the new character isn't on the screen yet: one Backspace less ("ì" + "w" -> "iừ": 1 Backspace, not 2,
+            //before the character before the word was deleted too)
+            if (hCode == vDoNothing || _standaloneInserted) {
                 checkGrammar(-1);
             } else {
                 checkGrammar(0);
@@ -1625,12 +1949,14 @@ void vKeyHandleEvent(const vKeyEvent& event,
         if (hCode == vRestore) {
             insertKey(data, _isCaps);
             _stateIndex--;
+            if (tempDisableKey)
+                _tempDisableIndex = _index;
         }
         
         //insert or replace key for macro feature
         if (vUseMacro) {
             if (hCode == vDoNothing) {
-                hMacroKey.push_back(data | (_isCaps ? CAPS_MASK : 0));
+                hMacroKey.push_back(macroKeyOf(data | (_isCaps ? CAPS_MASK : 0)));
             } else if (hCode == vWillProcess || hCode == vRestore) {
                 for (i = 0; i < hBPC; i++) {
                     if (hMacroKey.size() > 0) {
@@ -1638,7 +1964,7 @@ void vKeyHandleEvent(const vKeyEvent& event,
                     }
                 }
                 for (i = _index - hBPC; i < hNCC + (_index - hBPC); i++) {
-                    hMacroKey.push_back(TypingWord[i]);
+                    hMacroKey.push_back(macroKeyOf(TypingWord[i]));
                 }
             }
         }
@@ -1668,4 +1994,93 @@ void vKeyHandleEvent(const vKeyEvent& event,
     //cout<<"index "<<(int)_index<< ", stateIndex "<<(int)_stateIndex<<", word "<<_typingStates.size()<<", long word "<<_longWordHelper.size()<< endl;
     //cout<<"backspace "<<(int)hBPC<<endl;
     //cout<<"new char "<<(int)hNCC<<endl<<endl;
+}
+
+void vKeyHandleEvent(const vKeyEvent& event,
+                     const vKeyEventState& state,
+                     const Uint16& data,
+                     const Uint8& capsStatus,
+                     const bool& otherControlKey) {
+    if (!isTranslatedInputType(vInputType)) {
+        keyHandleEvent(event, state, data, capsStatus, otherControlKey);
+        return;
+    }
+    //VIQR / custom: the engine works as VNI with translated keys
+    Uint16 key = data;
+    Uint8 caps = capsStatus;
+    if (event == vKeyEvent::Keyboard && state == vKeyEventState::KeyDown && !otherControlKey)
+        translateInputKey(key, caps);
+    int inputType = vInputType;
+    vInputType = vVNI;
+    _translatingInput = true;
+    keyHandleEvent(event, state, key, caps, otherControlKey);
+    _translatingInput = false;
+    vInputType = inputType;
+    untranslateOutput();
+}
+
+/*----------------------------------------------------------------------------------------------------------
+ Edit a word after moving the cursor: load the word before the cursor (read from the application) as the
+ current word, then the next key changes it like a word being typed.
+ ----------------------------------------------------------------------------------------------------------*/
+static map<Uint16, Uint32> _unicodeToKeyData; //Unicode character -> engine data (key | caps | tone | mark)
+
+static void buildUnicodeToKeyData() {
+    if (!_unicodeToKeyData.empty())
+        return;
+    static const Uint16 letters[] = {
+        KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I, KEY_J, KEY_K, KEY_L, KEY_M,
+        KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R, KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z
+    };
+    static const Uint32 tones[] = { 0, TONE_MASK, TONEW_MASK };
+    static const Uint32 marks[] = { 0, MARK1_MASK, MARK2_MASK, MARK3_MASK, MARK4_MASK, MARK5_MASK };
+    int savedCodeTable = vCodeTable;
+    vCodeTable = 0; //Unicode
+    for (Uint16 letter : letters) {
+        for (Uint32 caps : { (Uint32)0, (Uint32)CAPS_MASK }) {
+            bool vowel = letter == KEY_A || letter == KEY_E || letter == KEY_I || letter == KEY_O || letter == KEY_U || letter == KEY_Y;
+            for (Uint32 tone : tones) {
+                //only real Vietnamese forms: â ê ô đ / ă ơ ư, marks on vowels
+                if (tone == TONE_MASK && !(letter == KEY_A || letter == KEY_E || letter == KEY_O || letter == KEY_D)) continue;
+                if (tone == TONEW_MASK && !(letter == KEY_A || letter == KEY_O || letter == KEY_U)) continue;
+                for (Uint32 mark : marks) {
+                    if (mark && !vowel) continue;
+                    Uint32 data = letter | caps | tone | mark;
+                    Uint32 code = getCharacterCode(data);
+                    Uint16 ch;
+                    if (code & CHAR_CODE_MASK) {
+                        ch = (Uint16)code;
+                    } else {
+                        if (tone || mark) continue; //this letter has no such form
+                        ch = keyCodeToCharacter(data);
+                    }
+                    if (ch != 0 && _unicodeToKeyData.find(ch) == _unicodeToKeyData.end())
+                        _unicodeToKeyData[ch] = data;
+                }
+            }
+        }
+    }
+    vCodeTable = savedCodeTable;
+}
+
+bool vLoadWordBeforeCursor(const wchar_t* text, const int& length) {
+    if (vCodeTable != 0 || length <= 0 || length > 10 || _index != 0 || _spaceCount > 0 || _specialChar.size() > 0)
+        return false;
+    buildUnicodeToKeyData();
+    Uint32 word[MAX_BUFF];
+    for (int c = 0; c < length; c++) {
+        auto it = _unicodeToKeyData.find((Uint16)text[c]);
+        if (it == _unicodeToKeyData.end())
+            return false;
+        word[c] = it->second;
+    }
+    startNewSession();
+    for (int c = 0; c < length; c++) {
+        TypingWord[c] = word[c];
+    }
+    _index = (Byte)length;
+    syncKeyStatesWithWord();
+    if (vCheckSpelling)
+        checkSpelling();
+    return true;
 }

@@ -11,3 +11,9 @@
 
 # local exe builds
 build/
+
+# build outputs of the solution and the text service
+/Sources/OpenKey/win32/OpenKey/Release/
+/Sources/OpenKey/win32/OpenKey/OpenKeyTSF/Release/
+/Sources/OpenKey/win32/OpenKey/OpenKeyTSF/x64/
+/Sources/OpenKey/win32/OpenKey/OpenKeyTSF/OpenKeyTSF/

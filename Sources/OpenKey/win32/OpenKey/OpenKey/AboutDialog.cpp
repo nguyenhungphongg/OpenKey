@@ -14,6 +14,7 @@ redistribute your new version, it MUST be open source.
 #include "stdafx.h"
 #include "AboutDialog.h"
 #include "AppDelegate.h"
+#include "MessageDialog.h"
 
 using namespace ui;
 
@@ -37,34 +38,8 @@ vector<ItemPtr> buildAboutItems(HWND* owner) {
 	list.push_back(link(ICON_MAIL, L"Liên hệ tác giả gốc", L"maivutuyen.91@gmail.com",
 		[]() { openUrl(L"mailto:maivutuyen.91@gmail.com"); }));
 
-	list.push_back(section(L"Cập nhật"));
-	wstring versionDesc = L"Phiên bản hiện tại: " + OpenKeyHelper::getVersionString();
-	list.push_back(button(ICON_REFRESH, L"Kiểm tra bản mới", versionDesc, L"Kiểm tra ngay",
-		[owner]() { checkForUpdate(*owner); }));
-
 	list.push_back(paragraph(L"Tác giả gốc: Mai Vũ Tuyên © 2019. Tùy chỉnh: Nguyễn Hùng Phong."));
 	return list;
-}
-
-void checkForUpdate(HWND owner) {
-	string newVersion;
-	if (OpenKeyManager::checkUpdate(newVersion)) {
-		WCHAR msg[256];
-		wsprintf(msg,
-			TEXT("OpenKey Có phiên bản mới (%s), bạn có muốn cập nhật không?"),
-			utf8ToWideString(newVersion).c_str());
-		int msgboxID = MessageBox(owner, msg, _T("OpenKey Update"), MB_ICONEXCLAMATION | MB_YESNO);
-		if (msgboxID == IDYES) {
-			//Call OpenKeyUpdate
-			WCHAR path[MAX_PATH];
-			GetCurrentDirectory(MAX_PATH, path);
-			wsprintf(path, TEXT("%s\\OpenKeyUpdate.exe"), path);
-			ShellExecute(0, L"", path, 0, 0, SW_SHOWNORMAL);
-			AppDelegate::getInstance()->onOpenKeyExit();
-		}
-	} else {
-		MessageBox(owner, _T("Bạn đang dùng phiên bản mới nhất!"), _T("OpenKey Update"), MB_OK);
-	}
 }
 
 AboutDialog::AboutDialog(const HINSTANCE& hInstance, const int& resourceId)

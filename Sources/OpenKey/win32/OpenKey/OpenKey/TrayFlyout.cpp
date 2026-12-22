@@ -8,6 +8,7 @@ Modern tray menu: a Windows 11 style flyout shown when user right-clicks the tra
 -----------------------------------------------------------*/
 #include "TrayFlyout.h"
 #include "AppDelegate.h"
+#include "TsfBridge.h"
 #include <dwmapi.h>
 
 using namespace ui;
@@ -32,12 +33,15 @@ void TrayFlyout::onCreate() {
 	for (LPCTSTR s : OpenKeyManager::getTableCode()) tableCodes.push_back(s);
 
 	vector<ItemPtr> list;
-	list.push_back(segment(L"", L"Chế độ gõ", L"", { L"Tiếng Việt", L"Tiếng Anh" },
+	list.push_back(segment(ICON_LANGUAGES, L"Chế độ gõ", L"", { L"Tiếng Việt", L"Tiếng Anh" },
 		[]() { return vLanguage ? 0 : 1; },
 		[](int i) {
 			if ((i == 0) != (vLanguage != 0)) AppDelegate::getInstance()->onToggleVietnamese();
 			SystemTrayHelper::updateData();
 		}));
+	list.push_back(segment(ICON_MECHANISM, L"Cơ chế gõ", L"", { L"Hook", L"TSF" },
+		[]() { return vTypingMechanism == 1 && tsfIsInstalled() ? 1 : 0; },
+		[](int i) { PostMessage(SystemTrayHelper::getWindow(), WM_OPENKEY_ACTION, i == 1 ? OPENKEY_ACTION_MECHANISM_TSF : OPENKEY_ACTION_MECHANISM_HOOK, 0); }));
 	ItemPtr d = dropdown(ICON_KEYBOARD, L"Kiểu gõ", L"", inputTypes,
 		[]() { return vInputType; },
 		[](int i) { AppDelegate::getInstance()->onInputType(i); SystemTrayHelper::updateData(); });
@@ -54,10 +58,10 @@ void TrayFlyout::onCreate() {
 	t = toggle(ICON_LIGHTNING, L"Gõ tắt", L"", []() { return vUseMacro ? 1 : 0; },
 		[](int) { AppDelegate::getInstance()->onToggleUseMacro(); SystemTrayHelper::updateData(); });
 	t->showState = false; list.push_back(t);
-	t = toggle(ICON_APPS, L"Loại trừ ứng dụng thông minh", L"", []() { return vUseSmartSwitchKey ? 1 : 0; },
+	t = toggle(ICON_SPARKLES, L"Loại trừ ứng dụng thông minh", L"", []() { return vUseSmartSwitchKey ? 1 : 0; },
 		[](int) { AppDelegate::getInstance()->onToggleUseSmartSwitchKey(); SystemTrayHelper::updateData(); });
 	t->showState = false; list.push_back(t);
-	t = toggle(ICON_GLOBE, L"Tự tắt khi gõ tiếng Nhật", L"", []() { return vAutoSwitchByIME ? 1 : 0; },
+	t = toggle(ICON_LANGUAGES, L"Tự tắt khi gõ tiếng Nhật", L"", []() { return vAutoSwitchByIME ? 1 : 0; },
 		[](int) { AppDelegate::getInstance()->onToggleAutoSwitchByIME(); SystemTrayHelper::updateData(); });
 	t->showState = false; list.push_back(t);
 	setItems(list);
@@ -65,9 +69,9 @@ void TrayFlyout::onCreate() {
 	//quick action tiles
 	struct Action { LPCWSTR icon; LPCWSTR label; std::function<void()> fn; };
 	vector<Action> actions = {
-		{ ICON_EDIT, L"Bảng gõ tắt", []() { AppDelegate::getInstance()->onMacroTable(); } },
-		{ ICON_SWITCH, L"Chuyển mã", []() { AppDelegate::getInstance()->onConvertTool(); } },
-		{ ICON_REFRESH, L"Chuyển nhanh", []() { AppDelegate::getInstance()->onQuickConvert(); } },
+		{ ICON_BOOK, L"Bảng gõ tắt", []() { AppDelegate::getInstance()->onMacroTable(); } },
+		{ ICON_REPLACE, L"Chuyển mã", []() { AppDelegate::getInstance()->onConvertTool(); } },
+		{ ICON_CLIPBOARD, L"Chuyển nhanh", []() { AppDelegate::getInstance()->onQuickConvert(); } },
 		{ ICON_SETTINGS, L"Cài đặt", []() { AppDelegate::getInstance()->onControlPanel(); } },
 		{ ICON_INFO, L"Giới thiệu", []() { AppDelegate::getInstance()->onOpenKeyAbout(); } },
 		{ ICON_POWER, L"Thoát", []() { AppDelegate::getInstance()->onOpenKeyExit(); } },

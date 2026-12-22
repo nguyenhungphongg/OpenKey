@@ -17,7 +17,10 @@ redistribute your new version, it MUST be open source.
 static vector<LPCTSTR> _inputType = {
 	_T("Telex"),
 	_T("VNI"),
-	_T("Simple Telex"),
+	_T("Telex giản lược 1"),
+	_T("Telex giản lược 2"),
+	_T("VIQR"),
+	_T("Tự định nghĩa"),
 };
 
 static vector<LPCTSTR> _tableCode = {

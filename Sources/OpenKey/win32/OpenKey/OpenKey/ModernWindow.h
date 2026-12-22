@@ -21,6 +21,7 @@ namespace ui {
 		ITEM_BUTTON,		//card: title/desc + button
 		ITEM_LINK,			//card: whole card clickable, open link icon
 		ITEM_HOTKEY,		//card: title/desc + modifier chips + key box (+ beep)
+		ITEM_KEY,			//card: title/desc + one key box on the right (a typing key: letter, digit, symbol)
 		ITEM_TEXT,			//card: multi-line paragraph
 		ITEM_ABOUT,			//about header: app icon, name, version, author
 		ITEM_FREE_BUTTON,	//button with absolute position (not in list)
@@ -41,11 +42,16 @@ namespace ui {
 		PART_CHIP_BEEP,
 		PART_KEYBOX,
 		PART_DELETE,
+		PART_HOTKEY_TOGGLE,		//hotkey: turn on/off
+		PART_HOTKEY_CLEAR,		//hotkey: clear the keys ("Không có")
+		PART_HELP,				//"?" help icon of an item
 	};
 
 	struct Item {
 		ItemType type = ITEM_SECTION;
 		wstring title, desc, icon;
+		wstring help;				//long explanation: "?" icon after the title, shown when hovered
+		RECT helpRc = { 0 };		//"?" icon (content coordinates, set when painted)
 		wstring buttonText, buttonIcon;
 		bool primary = false;
 		int controlWidth = 0;		//dropdown width override (96 dpi), 0: default
@@ -56,18 +62,21 @@ namespace ui {
 		std::function<void(int)> set;
 		std::function<void()> onClick;			//button, link
 		std::function<bool()> enabled;
+		std::function<bool()> visible;			//nullptr: always shown
 
 		//hotkey
 		int* hotkey = NULL;
 		bool hotkeyBeep = false;
 		bool anyKey = false;					//hotkey accepts any key (CapsLock, Space, F1...) and records held modifiers
+		bool modifiersOnly = false;				//hotkey: only the modifier chips (no key box)
 		std::function<void()> onDelete;			//hotkey: show delete button
+		bool hotkeySwitchable = false;			//hotkey: on/off toggle (HOTKEY_DISABLED bit) & "Xoá phím" button
 		std::function<void()> onHotkeyChanged;	//save the hotkey value
 
 		//layout result (content coordinates)
 		RECT rc = { 0 };
 		RECT ctrl = { 0 };
-		RECT parts[8] = { 0 };	//segments / chips
+		RECT parts[10] = { 0 };	//segments / chips, hotkey: 8 on/off toggle, 9 clear button
 
 		bool isEnabled() const { return !enabled || enabled(); }
 	};
@@ -87,10 +96,16 @@ namespace ui {
 	ItemPtr hotkey(const wstring& icon, const wstring& title, const wstring& desc, int* value, const bool& hasBeep,
 				   std::function<void()> onChanged);
 	ItemPtr paragraph(const wstring& textValue);
+	//value: key code | 0x800 (Shift, not for letters), 0: none
+	ItemPtr keyBox(const wstring& icon, const wstring& title, const wstring& desc, int* value, std::function<void()> onChanged);
 	ItemPtr about();
 	ItemPtr freeButton(const wstring& text, const wstring& icon, const bool& primary, std::function<void()> onClick);
 	ItemPtr freeTile(const wstring& icon, const wstring& text, std::function<void()> onClick, const bool& danger = false);
 	ItemPtr freeToggle(const wstring& text, std::function<int()> get, std::function<void(int)> set);
+
+	//small popup with a text (app style tooltip) under/above anchor (screen coordinates)
+	void showHelpTip(HWND owner, const RECT& anchor, const wstring& text);
+	void hideHelpTip();
 
 	void openUrl(LPCWSTR url);
 	wstring keyName(const unsigned short& code);
@@ -124,6 +139,7 @@ namespace ui {
 		int initialW, initialH, minW, minH;
 		wstring windowTitle;
 		bool popup = false;			//borderless popup with drop shadow
+		HWND ownerWnd = NULL;		//owner window (modal dialogs)
 		int windowDpi = 0;			//DPI of the monitor this window is on (0: not known yet)
 
 	protected:
@@ -142,6 +158,7 @@ namespace ui {
 		void hitTest(const POINT& pt, Item*& item, int& part);
 		void activate(Item* item, const int& part);
 		void showDropdown(Item* item);
+		void showItemHelp(Item* it);
 		void setItems(const vector<ItemPtr>& list);
 		void scrollTo(int pos);
 		void relayout();

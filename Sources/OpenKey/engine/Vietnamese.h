@@ -22,6 +22,7 @@ extern map<Uint16, vector<vector<Uint16>>> _vowelForMark;
 extern vector<vector<Uint16>> _consonantD;
 extern vector<vector<Uint16>> _consonantTable;
 extern vector<vector<Uint16>> _endConsonantTable;
+extern vector<vector<Uint16>> _minorityConsonantTable;
 extern vector<Uint16> _standaloneWbad;
 extern vector<vector<Uint16>> _doubleWAllowed;
 

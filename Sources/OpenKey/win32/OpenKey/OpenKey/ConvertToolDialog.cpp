@@ -14,6 +14,7 @@ redistribute your new version, it MUST be open source.
 #include "ConvertToolDialog.h"
 #include "stdafx.h"
 #include "AppDelegate.h"
+#include "MessageDialog.h"
 
 using namespace ui;
 using namespace Gdiplus;
@@ -56,32 +57,32 @@ void ConvertToolDialog::onCreate() {
 	list.push_back(dropdown(ICON_FONT, L"Bảng mã nguồn", L"Bảng mã của văn bản bạn đã sao chép", tableCodes,
 		[]() { return convertToolFromCode; },
 		[](int i) { APP_SET_DATA(convertToolFromCode, i); }));
-	list.push_back(dropdown(L"", L"Bảng mã đích", L"Bảng mã muốn chuyển sang", tableCodes,
+	list.push_back(dropdown(ICON_LAYERS, L"Bảng mã đích", L"Bảng mã muốn chuyển sang", tableCodes,
 		[]() { return convertToolToCode; },
 		[](int i) { APP_SET_DATA(convertToolToCode, i); }));
 	list.push_back(button(ICON_SWITCH, L"Đảo chiều", L"Hoán đổi bảng mã nguồn và bảng mã đích", L"Đảo bảng mã",
 		[this]() { onSwitchButton(); }));
 
 	list.push_back(section(L"Tùy chọn"));
-	list.push_back(dropdown(ICON_EDIT, L"Kiểu chữ", L"Đổi chữ hoa/thường cho kết quả",
+	list.push_back(dropdown(ICON_CASE_UPPER, L"Kiểu chữ", L"Đổi chữ hoa/thường cho kết quả",
 		{ L"Giữ nguyên", L"CHỮ HOA", L"chữ thường", L"Hoa đầu câu", L"Hoa Mỗi Từ" },
 		[]() { return getLetterCase(); },
 		[](int i) { setLetterCase(i); }));
-	list.push_back(toggle(L"", L"Loại bỏ dấu", L"Ví dụ: \"Tiếng Việt\" thành \"Tieng Viet\"",
+	list.push_back(toggle(ICON_ERROR, L"Loại bỏ dấu", L"Ví dụ: \"Tiếng Việt\" thành \"Tieng Viet\"",
 		[]() { return convertToolRemoveMark ? 1 : 0; },
 		[](int v) { APP_SET_DATA(convertToolRemoveMark, v ? 1 : 0); }));
-	list.push_back(toggle(L"", L"Thông báo khi chuyển xong", L"Hiện thông báo khi kết quả đã được lưu vào Clipboard",
+	list.push_back(toggle(ICON_BELL, L"Thông báo khi chuyển xong", L"Hiện thông báo khi kết quả đã được lưu vào Clipboard",
 		[]() { return convertToolDontAlertWhenCompleted ? 0 : 1; },
 		[](int v) { APP_SET_DATA(convertToolDontAlertWhenCompleted, v ? 0 : 1); }));
 
 	list.push_back(section(L"Chuyển mã nhanh"));
-	list.push_back(hotkey(ICON_KEY, L"Phím chuyển mã nhanh",
+	list.push_back(hotkey(ICON_COMMAND, L"Phím chuyển mã nhanh",
 		L"Sao chép văn bản, nhấn phím này để chuyển mã ngay mà không cần mở cửa sổ này",
 		&convertToolHotKey, false,
 		[]() { APP_SET_DATA(convertToolHotKey, convertToolHotKey); SystemTrayHelper::updateData(); }));
 	setItems(list);
 
-	convertButton = freeButton(L"Chuyển mã", ICON_SWITCH, true, [this]() { onConvertButton(); });
+	convertButton = freeButton(L"Chuyển mã", ICON_REPLACE, true, [this]() { onConvertButton(); });
 	closeButton = freeButton(L"Đóng", L"", false, [this]() { PostMessage(hDlg, WM_CLOSE, 0, 0); });
 	freeItems = { convertButton, closeButton };
 	relayout();
@@ -123,7 +124,7 @@ void ConvertToolDialog::onConvertButton() {
 		if (!convertToolDontAlertWhenCompleted) {
 			TCHAR msg[256];
 			LoadString(hInstance, IDS_STRING_CONVERT_COMPLETED, msg, 256);
-			MessageBox(hDlg, msg, _T("OpenKey"), MB_OK);
+			ui::messageBox(hDlg, msg, _T("OpenKey"), MB_OK);
 		}
 	}
 }

@@ -12,6 +12,7 @@ You can fork, modify, improve this program. If you
 redistribute your new version, it MUST be open source.
 -----------------------------------------------------------*/
 #include "OpenKeyHelper.h"
+#include "TsfBridge.h"
 #include <stdarg.h>
 #include <Urlmon.h>
 #include <fstream>
@@ -54,6 +55,7 @@ void OpenKeyHelper::setRegInt(LPCTSTR key, const int & val) {
 	openKey();
 	RegSetValueEx(hKey, key, 0, REG_DWORD, (LPBYTE)&val, sizeof(val));
 	RegCloseKey(hKey);
+	tsfBridgeSettingsChanged();
 }
 
 int OpenKeyHelper::getRegInt(LPCTSTR key, const int & defaultValue) {
@@ -71,6 +73,7 @@ void OpenKeyHelper::setRegBinary(LPCTSTR key, const BYTE * pData, const int & si
 	openKey();
 	RegSetValueEx(hKey, key, 0, REG_BINARY, pData, size);
 	RegCloseKey(hKey);
+	tsfBridgeSettingsChanged();
 }
 
 BYTE * OpenKeyHelper::getRegBinary(LPCTSTR key, DWORD& outSize) {

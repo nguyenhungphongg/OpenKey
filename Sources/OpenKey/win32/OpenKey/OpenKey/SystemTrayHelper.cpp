@@ -20,6 +20,12 @@ redistribute your new version, it MUST be open source.
 #define TRAY_ICONUID 100
 
 static NOTIFYICONDATA nid;
+static HWND _trayWindow = NULL;
+#define OTHER_IME_TIMER 2021
+
+HWND SystemTrayHelper::getWindow() {
+	return _trayWindow;
+}
 static TrayFlyout* flyout = NULL;
 
 static void showFlyout() {
@@ -37,6 +43,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 		break;
 	case WM_USER+2019:
 		AppDelegate::getInstance()->onControlPanel();
+		break;
+	case WM_OPENKEY_ACTION:
+		AppDelegate::getInstance()->onAction((int)wParam);
+		break;
+	case WM_TIMER:
+		if (wParam == OTHER_IME_TIMER)
+			AppDelegate::getInstance()->onAction(OPENKEY_ACTION_CHECK_OTHER_IME);
 		break;
 	case WM_SETTINGCHANGE:
 		//Windows light/dark theme changed
@@ -97,6 +110,9 @@ HWND SystemTrayHelper::createFakeWindow(const HINSTANCE & hIns) {
 	}
 	ShowWindow(hWnd, 0);
 	UpdateWindow(hWnd);
+	_trayWindow = hWnd;
+	SetTimer(hWnd, OTHER_IME_TIMER, 30000, NULL); //other Vietnamese input methods running
+	PostMessage(hWnd, WM_OPENKEY_ACTION, OPENKEY_ACTION_CHECK_OTHER_IME, 0);
 	ui::allowDarkMenus(hWnd);
 	return hWnd;
 }

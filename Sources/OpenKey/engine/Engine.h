@@ -34,6 +34,8 @@
 #define HAS_SHIFT(data) ((data & 0x800) ? 1 : 0)
 #define GET_BOOL(data) (data ? 1 : 0)
 #define HAS_BEEP(data) (data & 0x8000)
+#define HOTKEY_DISABLED 0x1000	//hot key is turned off by user (keeps the keys to turn it on again)
+#define IS_HOTKEY_ON(data) (((data) & HOTKEY_DISABLED) == 0)
 #define SET_SWITCH_KEY(data, key) data = (data & 0xFF) | key
 #define SET_CONTROL_KEY(data, val) data|=val<<8;
 #define SET_OPTION_KEY(data, val) data|=val<<9;
@@ -50,8 +52,24 @@ extern int vLanguage;
 /*
  * 0: Telex
  * 1: VNI
+ * 2: Simple Telex 1
+ * 3: Simple Telex 2
+ * 4: VIQR
+ * 5: custom (vCustomInputKeys)
  */
 extern int vInputType;
+
+/*
+ * Keys of the custom input type, one per action:
+ * 0..4: marks (sắc, huyền, hỏi, ngã, nặng), 5: remove mark, 6: circumflex (â ê ô), 7: horn (ơ ư), 8: breve (ă),
+ * 9: horn or breve (ă ơ ư, like Telex "w"), 10: đ, 11: â only, 12: ê only, 13: ô only.
+ * Value: key code | CUSTOM_INPUT_SHIFT (symbols and digits typed with Shift), 0: none. Letters ignore Shift.
+ * Defined in the engine (default: Telex keys).
+ */
+#define CUSTOM_INPUT_ACTION_COUNT 14
+#define CUSTOM_INPUT_SHIFT 0x800
+extern int vCustomInputKeys[CUSTOM_INPUT_ACTION_COUNT];
+extern const int vCustomInputPresets[3][CUSTOM_INPUT_ACTION_COUNT]; //Telex, VNI, VIQR
 
 /**
  * 0: No
@@ -161,6 +179,15 @@ extern int vTempOffSpelling;
 extern int vAllowConsonantZFWJ;
 
 /**
+ * Ethnic minority names / place names (Krông Pắc, Chư Prông, M'Đrắk, Đạ Tẻh, Ea Tul...)
+ * consonant clusters at the beginning (kr, pr, đr, kd...), end consonants "k", "h", "l", "r",
+ * and initial "z w j f"
+ * 0: No
+ * 1: Yes
+ */
+extern int vMinorityNames;
+
+/**
  * 0: No; 1: Yes
  * f -> ph: fanh -> phanh,...
  * j ->gi: jang -> giang,...
@@ -224,6 +251,11 @@ void vKeyHandleEvent(const vKeyEvent& event,
 void startNewSession();
 
 /**
+ * Start a new word and forget the words typed before it: the text before the cursor is not known any more
+ */
+void vResetTyping();
+
+/**
  * do some task in english mode (use for macro)
  */
 void vEnglishMode(const vKeyEventState& state, const Uint16& data, const bool& isCaps, const bool& otherControlKey);
@@ -242,6 +274,20 @@ void vSetCheckSpelling();
  * temporarily turn off OpenKey engine
  */
 void vTempOffEngine(const bool& off=true);
+
+/**
+ * Restore the current word to the keys typed ("việt" -> "vieejt"), for the "restore word" hot key.
+ * Returns true if the word changed: the result is in the hook state (vWillProcess).
+ */
+bool vRestoreWord();
+
+/**
+ * The cursor was moved right after an existing word: load this word (Unicode text that is already on screen,
+ * oldest character first) as the current word, so next keys can change it ("văn" + "4" -> "vẵn").
+ * Only works with the Unicode code table and when no word is being typed.
+ * Return false (nothing changed) if the text is not a word made of Vietnamese / Latin letters.
+ */
+bool vLoadWordBeforeCursor(const wchar_t* text, const int& length);
 
 /**
  * some utils function

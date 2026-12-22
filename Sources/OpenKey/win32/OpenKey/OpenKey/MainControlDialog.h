@@ -14,9 +14,12 @@ redistribute your new version, it MUST be open source.
 #pragma once
 #include "ModernWindow.h"
 
-#define MAIN_PAGE_COUNT 6
-#define PAGE_IME 2
-#define PAGE_APPS 3
+#define MAIN_PAGE_COUNT 7
+#define PAGE_HOTKEYS 1
+#define PAGE_IME 3
+#define PAGE_APPS 4
+#define PAGE_SYSTEM 5
+#define PAGE_ABOUT 6
 #define WM_REBUILD_APPS_PAGE (WM_APP + 11)
 
 /**
@@ -31,6 +34,7 @@ private:
 private:
 	void buildPages();
 	vector<ui::ItemPtr> buildImePage();
+	vector<ui::ItemPtr> buildHotkeyPage(const vector<wstring>& tableCodes);
 	vector<ui::ItemPtr> buildAppsPage();
 	void rebuildAppsPage();
 	void selectPage(const int& index);

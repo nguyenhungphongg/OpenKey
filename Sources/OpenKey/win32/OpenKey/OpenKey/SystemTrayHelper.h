@@ -23,6 +23,7 @@ private:
 public:
 	static void createSystemTrayIcon(const HINSTANCE& hIns);
 	static void updateData();
+	static HWND getWindow();	//hidden window of OpenKey (receives WM_OPENKEY_ACTION)
 	static void removeSystemTray();
 };
 

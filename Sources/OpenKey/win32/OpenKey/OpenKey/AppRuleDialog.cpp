@@ -12,6 +12,7 @@ Editor of one per application rule ("Cài đặt theo ứng dụng").
 #include <dwmapi.h>
 #include <set>
 #include <shellapi.h>
+#include "MessageDialog.h"
 
 using namespace ui;
 using namespace Gdiplus;
@@ -250,7 +251,7 @@ void AppRuleDialog::showRunningApps() {
 	vector<RunningWindow> windows;
 	EnumWindows(collectWindow, (LPARAM)&windows);
 	if (windows.empty()) {
-		MessageBoxW(hDlg, L"Không tìm thấy ứng dụng nào đang mở.", L"OpenKey", MB_OK | MB_ICONINFORMATION);
+		ui::messageBox(hDlg, L"Không tìm thấy ứng dụng nào đang mở.", L"OpenKey", MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 	HMENU menu = CreatePopupMenu();
@@ -356,7 +357,7 @@ static wstring readEdit(HWND h) {
 void AppRuleDialog::save() {
 	wstring exe = readEdit(editExe);
 	if (exe.empty()) {
-		MessageBoxW(hDlg, L"Bạn hãy chọn hoặc nhập tên ứng dụng (file .exe).", L"OpenKey", MB_OK | MB_ICONINFORMATION);
+		ui::messageBox(hDlg, L"Bạn hãy chọn hoặc nhập tên ứng dụng (file .exe).", L"OpenKey", MB_OK | MB_ICONINFORMATION);
 		SetFocus(editExe);
 		return;
 	}
@@ -365,7 +366,7 @@ void AppRuleDialog::save() {
 	rule.exe = exe;
 	rule.title = readEdit(editTitle);
 	if (rule.language == APP_RULE_DEFAULT && rule.codeTable == APP_RULE_DEFAULT && rule.inputType == APP_RULE_DEFAULT) {
-		MessageBoxW(hDlg, L"Bạn chưa thay đổi gì: hãy chọn Tiếng Việt, Bảng mã hoặc Kiểu gõ cho ứng dụng này.", L"OpenKey", MB_OK | MB_ICONINFORMATION);
+		ui::messageBox(hDlg, L"Bạn chưa thay đổi gì: hãy chọn Tiếng Việt, Bảng mã hoặc Kiểu gõ cho ứng dụng này.", L"OpenKey", MB_OK | MB_ICONINFORMATION);
 		return;
 	}
 	//same application + same title pattern: replace the old rule
@@ -375,7 +376,7 @@ void AppRuleDialog::save() {
 			existing = (int)i;
 	}
 	if (existing >= 0) {
-		if (MessageBoxW(hDlg, L"Ứng dụng này (cùng tiêu đề) đã có trong danh sách. Thay thế cài đặt cũ?", L"OpenKey",
+		if (ui::messageBox(hDlg, L"Ứng dụng này (cùng tiêu đề) đã có trong danh sách. Thay thế cài đặt cũ?", L"OpenKey",
 			MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 		vAppRules[existing] = rule;
 		if (ruleIndex >= 0) vAppRules.erase(vAppRules.begin() + ruleIndex);
@@ -392,7 +393,7 @@ void AppRuleDialog::save() {
 
 void AppRuleDialog::remove() {
 	if (ruleIndex < 0 || ruleIndex >= (int)vAppRules.size()) return;
-	if (MessageBoxW(hDlg, L"Xoá cài đặt của ứng dụng này?", L"OpenKey", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+	if (ui::messageBox(hDlg, L"Xoá cài đặt của ứng dụng này?", L"OpenKey", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
 	vAppRules.erase(vAppRules.begin() + ruleIndex);
 	appRulesSave();
 	appRulesRefresh();

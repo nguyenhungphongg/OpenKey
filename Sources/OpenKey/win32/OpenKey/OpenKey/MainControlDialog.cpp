@@ -19,6 +19,10 @@ redistribute your new version, it MUST be open source.
 #include "AppRules.h"
 #include "AppRuleDialog.h"
 #include "GameMode.h"
+#include "CaretWord.h"
+#include "TsfBridge.h"
+#include "MessageDialog.h"
+#include "CustomInputDialog.h"
 
 using namespace ui;
 using namespace Gdiplus;
@@ -35,10 +39,11 @@ extern int vThemeMode;
 #define GET_BOOL_OPT(VAR) []() { return VAR ? 1 : 0; }
 #define SET_BOOL_OPT(VAR, ...) [](int v) { APP_SET_DATA(VAR, v ? 1 : 0); __VA_ARGS__; SystemTrayHelper::updateData(); }
 
-static LPCWSTR PAGE_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Gõ tắt & công cụ", L"Tiếng Nhật", L"Cài đặt theo ứng dụng", L"Hệ thống", L"Giới thiệu" };
-static LPCWSTR NAV_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Gõ tắt & công cụ", L"Tiếng Nhật", L"Ứng dụng", L"Hệ thống", L"Giới thiệu" };
-static LPCWSTR NAV_ICONS[MAIN_PAGE_COUNT] = { ICON_KEYBOARD, ICON_LIGHTNING, ICON_GLOBE, ICON_APPS, ICON_SETTINGS, ICON_INFO };
+static LPCWSTR PAGE_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Phím tắt", L"Gõ tắt & công cụ", L"Đa ngôn ngữ", L"Cài đặt theo ứng dụng", L"Hệ thống", L"Giới thiệu" };
+static LPCWSTR NAV_TITLES[MAIN_PAGE_COUNT] = { L"Bộ gõ", L"Phím tắt", L"Gõ tắt & công cụ", L"Đa ngôn ngữ", L"Ứng dụng", L"Hệ thống", L"Giới thiệu" };
+static LPCWSTR NAV_ICONS[MAIN_PAGE_COUNT] = { ICON_KEYBOARD, ICON_COMMAND, ICON_LIGHTNING, ICON_LANGUAGES, ICON_APPS, ICON_SETTINGS, ICON_INFO };
 
+//install / uninstall the TSF text service (asks for administrator rights)
 static void saveSmartSwitchStatus() {
 	if (vUseSmartSwitchKey) {
 		setAppInputMethodStatus(OpenKeyHelper::getFrontMostAppExecuteName(), vLanguage | (vCodeTable << 1));
@@ -77,7 +82,7 @@ void MainControlDialog::buildPages() {
 	for (LPCTSTR s : OpenKeyManager::getTableCode()) tableCodes.push_back(s);
 
 	vector<ItemPtr>& p1 = pages[0];
-	p1.push_back(segment(ICON_GLOBE, L"Chế độ gõ",
+	p1.push_back(segment(ICON_LANGUAGES, L"Chế độ gõ",
 		L"Bấm vào biểu tượng V/E dưới khay hệ thống hoặc dùng phím chuyển bên dưới để đổi nhanh",
 		{ L"Tiếng Việt", L"Tiếng Anh" },
 		[]() { return vLanguage ? 0 : 1; },
@@ -88,7 +93,14 @@ void MainControlDialog::buildPages() {
 		}));
 	p1.push_back(dropdown(ICON_KEYBOARD, L"Kiểu gõ", L"Cách gõ dấu quen thuộc của bạn", inputTypes,
 		[]() { return vInputType; },
-		[](int i) { APP_SET_DATA(vInputType, i); SystemTrayHelper::updateData(); }));
+		[this](int i) { APP_SET_DATA(vInputType, i); SystemTrayHelper::updateData(); relayout(); }));
+	{
+		//keys of the custom input type: own window
+		ItemPtr customKeys = button(ICON_SLIDERS, L"Bảng phím tự định nghĩa", L"Chọn phím cho từng dấu của kiểu gõ Tự định nghĩa",
+			L"Chỉnh phím", []() { CustomInputDialog::open(); });
+		customKeys->visible = []() { return vInputType == vCustomInput; };
+		p1.push_back(customKeys);
+	}
 	p1.push_back(dropdown(ICON_FONT, L"Bảng mã", L"Bảng mã ký tự khi gõ, thông thường hãy dùng Unicode", tableCodes,
 		[]() { return vCodeTable; },
 		[](int i) {
@@ -99,75 +111,112 @@ void MainControlDialog::buildPages() {
 			}
 			SystemTrayHelper::updateData();
 		}));
-	p1.push_back(hotkey(ICON_KEY, L"Phím chuyển Việt / Anh",
-		L"Chọn các phím bổ trợ và một phím bất kỳ. Bấm vào ô phím rồi nhấn phím muốn dùng, Backspace để xoá.",
-		&vSwitchKeyStatus, true,
-		[]() { APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus); }));
+	ItemPtr mechanism = segment(ICON_MECHANISM, L"Cơ chế gõ",
+		L"Hook: cách gõ cũ, chạy ở mọi nơi. TSF: OpenKey là một bàn phím của Windows, thay chữ trực tiếp nên không nhảy chữ trên trình duyệt.",
+		{ L"Hook", L"TSF" },
+		[]() { return vTypingMechanism == 1 && tsfIsInstalled() ? 1 : 0; },
+		[owner](int i) { AppDelegate::getInstance()->setTypingMechanism(i, *owner); });
+	mechanism->help =
+		L"Khác biệt khi dùng TSF so với Hook:\n"
+		L"•  Không còn nhảy chữ, đúp chữ gợi ý trên trình duyệt và Excel. Không cần \"Sửa lỗi gợi ý\" hay \"Dùng Clipboard để gửi phím\".\n"
+		L"•  Chỉ dùng với bảng mã Unicode khi đang gõ tiếng Việt. Bảng mã khác, game, ứng dụng cũ hoặc không hỗ trợ TSF vẫn tự gõ bằng Hook.\n"
+		L"•  Sửa chữ tại con trỏ đọc chữ trực tiếp trong ô nhập nên thường chính xác hơn (đang thử nghiệm). "
+		L"Ô nhập không cho đọc chữ (thanh địa chỉ trình duyệt, ô tìm kiếm của Windows) vẫn gõ bằng Hook.\n"
+		L"•  Ứng dụng đang mở cần khởi động lại mới dùng được TSF. Đổi bàn phím bằng Win + Space sẽ quay về Hook.\n"
+		L"•  OpenKey vẫn phải đang chạy để chuyển Việt / Anh, phím tắt, gõ tắt và cài đặt theo ứng dụng hoạt động.\n\n"
+		L"Lần đầu chuyển sang TSF cần quyền Admin. Đổi nhanh bằng menu khay hệ thống hoặc phím tắt.";
+	p1.push_back(mechanism);
+	ItemPtr layoutHotkey = toggle(ICON_KEYBOARD_OFF, L"Tắt phím Ctrl + Shift đổi bàn phím của Windows",
+		L"Windows dùng Ctrl + Shift để đổi qua lại giữa bàn phím US và OpenKey (TSF), làm OpenKey bị đổi cơ chế ngoài ý muốn. "
+		L"Vẫn đổi bàn phím được bằng Win + Space.",
+		[]() { return windowsLayoutHotkeyIsCtrlShift() ? 0 : 1; },
+		[](int v) { setWindowsLayoutHotkeyOff(v != 0); });
+	layoutHotkey->enabled = []() { return tsfIsInstalled() && !usLayoutHidden(); };
+	p1.push_back(layoutHotkey);
+	ItemPtr hideUs = toggle(ICON_EYE_OFF, L"Ẩn bàn phím US",
+		L"Chỉ giữ bàn phím OpenKey trong mục ENG (cả cơ chế Hook cũng dùng được với nó), không còn phải đổi qua lại. "
+		L"Khi tắt OpenKey, bàn phím này gõ như bàn phím US bình thường. Gỡ TSF sẽ tự thêm lại bàn phím US.",
+		[]() { return usLayoutHidden() ? 1 : 0; },
+		[owner](int v) {
+			if (!setUsLayoutHidden(v != 0))
+				ui::messageBox(*owner, v ? L"Windows chưa cho ẩn bàn phím US." : L"Windows chưa cho thêm lại bàn phím US.", L"OpenKey", MB_OK | MB_ICONWARNING);
+		});
+	hideUs->enabled = []() { return tsfIsInstalled(); };
+	p1.push_back(hideUs);
 
 	p1.push_back(section(L"Chính tả"));
 	p1.push_back(toggle(ICON_SPELL, L"Kiểm tra chính tả",
 		L"Hạn chế gõ sai từ, giúp gõ tiếng Anh dễ hơn khi đang bật tiếng Việt",
 		GET_BOOL_OPT(vCheckSpelling), SET_BOOL_OPT(vCheckSpelling, vSetCheckSpelling())));
-	p1.push_back(toggle(L"", L"Tự khôi phục phím với từ sai",
+	p1.push_back(toggle(ICON_UNDO, L"Tự khôi phục phím với từ sai",
 		L"Từ nào sai tiếng Việt thì trả lại đúng các phím đã gõ",
 		GET_BOOL_OPT(vRestoreIfWrongSpelling), SET_BOOL_OPT(vRestoreIfWrongSpelling), []() { return vCheckSpelling != 0; }));
-	p1.push_back(toggle(L"", L"Cho phép \"z w j f\" làm phụ âm đầu",
+	p1.push_back(toggle(ICON_LETTERS, L"Cho phép \"z w j f\" làm phụ âm đầu",
 		L"Vẫn dùng được các chữ z, w, j, f làm phụ âm khi bật kiểm tra chính tả",
 		GET_BOOL_OPT(vAllowConsonantZFWJ), SET_BOOL_OPT(vAllowConsonantZFWJ), []() { return vCheckSpelling != 0; }));
-	p1.push_back(toggle(L"", L"Tạm tắt chính tả bằng phím Ctrl",
+	p1.push_back(toggle(ICON_MAP_PIN, L"Gõ tên riêng tiếng dân tộc thiểu số",
+		L"Gõ được địa danh, tên người như Krông Pắk, Chư Prông, Kon Plông, M'Đrắk, Krông Búk, Chư Păh, Đạ Tẻh, Ea Tul: phụ âm ghép kr, pr, pl, đr, kd..., âm cuối k, h, l, r. Khi bật, vài từ tiếng Anh gõ bằng Telex (brow, grow...) có thể không được tự khôi phục",
+		GET_BOOL_OPT(vMinorityNames), SET_BOOL_OPT(vMinorityNames)));
+	p1.push_back(toggle(ICON_PAUSE, L"Tạm tắt chính tả bằng phím Ctrl",
 		L"Bấm Ctrl để gõ các từ như Đắk Lắk, Krông... Chính tả tự bật lại ở từ tiếp theo",
 		GET_BOOL_OPT(vTempOffSpelling), SET_BOOL_OPT(vTempOffSpelling), []() { return vCheckSpelling != 0; }));
 
 	p1.push_back(section(L"Gõ dấu & viết hoa"));
-	p1.push_back(toggle(ICON_KEYBOARD, L"Gõ dấu tự do",
+	p1.push_back(toggle(ICON_MOVE, L"Gõ dấu tự do",
 		L"Bật: gõ dấu ở đâu trong từ cũng được (tooi hay toio đều ra tôi). Tắt: phải gõ dấu ngay sau nguyên âm (tooi, toasn)",
 		GET_BOOL_OPT(vFreeMarkPosition), SET_BOOL_OPT(vFreeMarkPosition)));
+	p1.push_back(toggle(ICON_CURSOR, L"Sửa chữ tại con trỏ",
+		L"Di chuyển con trỏ ra sau một chữ đã gõ (phím mũi tên hoặc bấm chuột) rồi gõ dấu để sửa chữ đó: văn + 4 → vẵn. Chỉ dùng với bảng mã Unicode, ở các ứng dụng cho đọc nội dung (Notepad, Word, trình duyệt...)",
+		GET_BOOL_OPT(vEditAtCursor), SET_BOOL_OPT(vEditAtCursor, if (!vEditAtCursor) caretWordCancel())));
 	p1.push_back(toggle(ICON_EDIT, L"Đặt dấu kiểu mới: oà, uý",
 		L"Tắt để đặt dấu kiểu cũ: òa, úy",
 		GET_BOOL_OPT(vUseModernOrthography), SET_BOOL_OPT(vUseModernOrthography)));
-	p1.push_back(toggle(L"", L"Viết hoa chữ cái đầu câu",
+	p1.push_back(toggle(ICON_CASE_UPPER, L"Viết hoa chữ cái đầu câu",
 		L"Tự viết hoa sau dấu chấm câu và khi xuống dòng",
 		GET_BOOL_OPT(vUpperCaseFirstChar), SET_BOOL_OPT(vUpperCaseFirstChar)));
-	p1.push_back(toggle(L"", L"Gõ nhanh",
+	p1.push_back(toggle(ICON_GAUGE, L"Gõ nhanh",
 		L"cc → ch, gg → gi, kk → kh, nn → ng, qq → qu, pp → ph, tt → th",
 		GET_BOOL_OPT(vQuickTelex), SET_BOOL_OPT(vQuickTelex)));
-	p1.push_back(toggle(L"", L"Gõ tắt phụ âm đầu",
+	p1.push_back(toggle(ICON_START_LINE, L"Gõ tắt phụ âm đầu",
 		L"f → ph, j → gi, w → qu. Ví dụ: fải → phải, jảng → giảng, wên → quên",
 		GET_BOOL_OPT(vQuickStartConsonant), SET_BOOL_OPT(vQuickStartConsonant)));
-	p1.push_back(toggle(L"", L"Gõ tắt phụ âm cuối",
+	p1.push_back(toggle(ICON_END_LINE, L"Gõ tắt phụ âm cuối",
 		L"g → ng, h → nh, k → ch. Ví dụ: trươg → trương, nhah → nhanh, bák → bách",
 		GET_BOOL_OPT(vQuickEndConsonant), SET_BOOL_OPT(vQuickEndConsonant)));
 
 	p1.push_back(section(L"Tự động thông minh"));
-	p1.push_back(toggle(ICON_APPS, L"Loại trừ ứng dụng thông minh",
+	p1.push_back(toggle(ICON_SPARKLES, L"Loại trừ ứng dụng thông minh",
 		L"Ghi nhớ chế độ Việt/Anh cho từng ứng dụng và tự chuyển khi bạn quay lại ứng dụng đó",
 		GET_BOOL_OPT(vUseSmartSwitchKey), SET_BOOL_OPT(vUseSmartSwitchKey)));
-	p1.push_back(toggle(L"", L"Tự ghi nhớ bảng mã theo ứng dụng",
+	p1.push_back(toggle(ICON_BOOKMARK, L"Tự ghi nhớ bảng mã theo ứng dụng",
 		L"Thích hợp cho các ứng dụng kỹ thuật như Photoshop, CAD... dùng bảng mã riêng",
 		GET_BOOL_OPT(vRememberCode), SET_BOOL_OPT(vRememberCode)));
-	p1.push_back(toggle(L"", L"Tạm tắt OpenKey bằng phím Alt",
+	p1.push_back(toggle(ICON_TOGGLE, L"Tạm tắt OpenKey bằng phím Alt",
 		L"Bấm Alt để OpenKey tạm ngừng cho tới khi bạn gõ từ mới",
 		GET_BOOL_OPT(vTempOffOpenKey), SET_BOOL_OPT(vTempOffOpenKey)));
-	p1.push_back(toggle(L"", L"Cho phép gõ trong các ngôn ngữ khác",
+	p1.push_back(toggle(ICON_GLOBE, L"Cho phép gõ trong các ngôn ngữ khác",
 		L"Cho phép gõ tiếng Việt khi dùng bàn phím ngôn ngữ khác ngoài tiếng Anh",
 		GET_BOOL_OPT(vOtherLanguage), SET_BOOL_OPT(vOtherLanguage)));
 
 	/*------------------- page 2: macro & tools -------------------*/
-	vector<ItemPtr>& p2 = pages[1];
+	/*------------------- page: hot keys -------------------*/
+	pages[PAGE_HOTKEYS] = buildHotkeyPage(tableCodes);
+
+	vector<ItemPtr>& p2 = pages[2];
 	p2.push_back(section(L"Gõ tắt"));
 	p2.push_back(toggle(ICON_LIGHTNING, L"Cho phép gõ tắt",
 		L"Gõ từ viết tắt rồi nhấn dấu cách để thay bằng nội dung đầy đủ",
 		GET_BOOL_OPT(vUseMacro), SET_BOOL_OPT(vUseMacro)));
-	p2.push_back(toggle(L"", L"Gõ tắt cả khi đang ở chế độ tiếng Anh",
+	p2.push_back(toggle(ICON_GLOBE, L"Gõ tắt cả khi đang ở chế độ tiếng Anh",
 		L"Vẫn thay thế từ gõ tắt khi đã tắt tiếng Việt",
 		GET_BOOL_OPT(vUseMacroInEnglishMode), SET_BOOL_OPT(vUseMacroInEnglishMode)));
-	p2.push_back(toggle(L"", L"Tự động viết hoa theo từ gõ tắt",
+	p2.push_back(toggle(ICON_CASE_UPPER, L"Tự động viết hoa theo từ gõ tắt",
 		L"Ví dụ \"ko\" = \"không\": gõ \"KO\" thành \"KHÔNG\", gõ \"Ko\" thành \"Không\"",
 		GET_BOOL_OPT(vAutoCapsMacro), SET_BOOL_OPT(vAutoCapsMacro)));
-	p2.push_back(button(ICON_EDIT, L"Bảng gõ tắt",
+	p2.push_back(button(ICON_BOOK, L"Bảng gõ tắt",
 		L"Thêm, sửa, xoá và nhập/xuất danh sách từ gõ tắt",
 		L"Mở bảng gõ tắt", []() { AppDelegate::getInstance()->onMacroTable(); }, true));
-	p2.push_back(button(ICON_DOWNLOAD, L"Nhập từ EVKey / UniKey",
+	p2.push_back(button(ICON_IMPORT, L"Nhập từ EVKey / UniKey",
 		L"Tự tìm bảng gõ tắt của EVKey hoặc UniKey trên máy và nhập vào OpenKey",
 		L"Nhập gõ tắt", [owner]() {
 			if (importMacrosFromOtherIME(*owner))
@@ -175,7 +224,7 @@ void MainControlDialog::buildPages() {
 		}));
 
 	p2.push_back(section(L"Công cụ"));
-	p2.push_back(button(ICON_SWITCH, L"Công cụ chuyển mã",
+	p2.push_back(button(ICON_REPLACE, L"Công cụ chuyển mã",
 		L"Chuyển văn bản giữa các bảng mã, đổi chữ hoa/thường hoặc bỏ dấu",
 		L"Mở công cụ", []() { AppDelegate::getInstance()->onConvertTool(); }));
 
@@ -185,54 +234,59 @@ void MainControlDialog::buildPages() {
 	/*------------------- page: system -------------------*/
 	pages[PAGE_APPS] = buildAppsPage();
 
-	vector<ItemPtr>& p3 = pages[4];
+	vector<ItemPtr>& p3 = pages[PAGE_SYSTEM];
 	p3.push_back(section(L"Giao diện"));
-	p3.push_back(segment(ICON_COLOR, L"Chế độ màu", L"Giao diện sáng, tối hoặc tự động theo cài đặt của Windows",
+	p3.push_back(segment(ICON_THEME, L"Chế độ màu", L"Giao diện sáng, tối hoặc tự động theo cài đặt của Windows",
 		{ L"Theo hệ thống", L"Sáng", L"Tối" },
 		[]() { return vThemeMode; },
 		[](int i) { APP_SET_DATA(vThemeMode, i); ui::onThemeSettingChanged(); }));
-	p3.push_back(toggle(L"", L"Biểu tượng khay đơn sắc",
+	p3.push_back(toggle(ICON_IMAGE, L"Biểu tượng khay đơn sắc",
 		L"Chỉ hiện chữ V/E không nền, tự đổi màu trắng hoặc đen cho dễ nhìn theo thanh tác vụ sáng/tối",
 		GET_BOOL_OPT(vUseGrayIcon), SET_BOOL_OPT(vUseGrayIcon)));
 
 	p3.push_back(section(L"Khởi động"));
-	p3.push_back(toggle(ICON_POWER, L"Khởi động cùng Windows", L"Tự chạy OpenKey khi bạn đăng nhập Windows",
+	p3.push_back(toggle(ICON_ROCKET, L"Khởi động cùng Windows", L"Tự chạy OpenKey khi bạn đăng nhập Windows",
 		GET_BOOL_OPT(vRunWithWindows), SET_BOOL_OPT(vRunWithWindows, OpenKeyHelper::registerRunOnStartup(vRunWithWindows))));
-	p3.push_back(toggle(L"", L"Mở bảng điều khiển khi khởi động", L"Hiện cửa sổ này mỗi lần chạy OpenKey",
+	p3.push_back(toggle(ICON_WINDOW, L"Mở bảng điều khiển khi khởi động", L"Hiện cửa sổ này mỗi lần chạy OpenKey",
 		GET_BOOL_OPT(vShowOnStartUp), SET_BOOL_OPT(vShowOnStartUp)));
-	p3.push_back(toggle(L"", L"Tạo biểu tượng trên Desktop", L"Để tìm và mở OpenKey nhanh khi cần",
+	p3.push_back(toggle(ICON_MONITOR, L"Tạo biểu tượng trên Desktop", L"Để tìm và mở OpenKey nhanh khi cần",
 		GET_BOOL_OPT(vCreateDesktopShortcut), SET_BOOL_OPT(vCreateDesktopShortcut, if (v) OpenKeyManager::createDesktopShortcut())));
 	p3.push_back(toggle(ICON_SHIELD, L"Chạy với quyền Admin",
 		L"Cần để gõ tiếng Việt trong game hoặc ứng dụng đang chạy quyền Admin. OpenKey sẽ cần khởi động lại.",
 		GET_BOOL_OPT(vRunAsAdmin),
 		[this](int v) { APP_SET_DATA(vRunAsAdmin, v ? 1 : 0); requestRestartAsAdmin(); }));
 
-	p3.push_back(section(L"Cập nhật"));
-	p3.push_back(toggle(ICON_REFRESH, L"Kiểm tra bản mới khi khởi động", L"",
-		GET_BOOL_OPT(vCheckNewVersion), SET_BOOL_OPT(vCheckNewVersion)));
-	wstring versionDesc = L"Phiên bản hiện tại: " + OpenKeyHelper::getVersionString();
-	p3.push_back(button(L"", L"Kiểm tra bản mới", versionDesc, L"Kiểm tra ngay",
-		[owner]() { checkForUpdate(*owner); }));
-
 	p3.push_back(section(L"Tương thích"));
 	p3.push_back(toggle(ICON_TOOL, L"Sửa lỗi gợi ý (trình duyệt, Excel)",
 		L"Sửa lỗi bị đúp chữ trên thanh địa chỉ trình duyệt, Microsoft Excel...",
 		GET_BOOL_OPT(vFixRecommendBrowser), SET_BOOL_OPT(vFixRecommendBrowser)));
-	p3.push_back(toggle(L"", L"Sửa lỗi trên Chromium (thử nghiệm)",
+	p3.push_back(toggle(ICON_COMPASS, L"Sửa lỗi trên Chromium (thử nghiệm)",
 		L"Sửa lỗi đúp chữ trên Chrome, Brave, Edge. Cần bật \"Sửa lỗi gợi ý\".",
 		GET_BOOL_OPT(vFixChromiumBrowser), SET_BOOL_OPT(vFixChromiumBrowser), []() { return vFixRecommendBrowser != 0; }));
-	p3.push_back(toggle(L"", L"Dùng Clipboard để gửi phím",
+	p3.push_back(toggle(ICON_CLIPBOARD, L"Dùng Clipboard để gửi phím",
 		L"Chỉ bật khi có ứng dụng không gõ được tiếng Việt",
 		[]() { return vSendKeyStepByStep ? 0 : 1; },
 		[](int v) { APP_SET_DATA(vSendKeyStepByStep, v ? 0 : 1); SystemTrayHelper::updateData(); }));
-	p3.push_back(toggle(L"", L"Hỗ trợ ứng dụng Metro",
+	p3.push_back(toggle(ICON_BELL, L"Cảnh báo bộ gõ khác đang chạy",
+		L"Báo khi EVKey, UniKey, GoTiengViet... chạy cùng lúc với OpenKey (gõ sai, lặp dấu), có nút tắt ngay",
+		GET_BOOL_OPT(vWarnOtherIME),
+		[](int v) {
+			APP_SET_DATA(vWarnOtherIME, v ? 1 : 0);
+			if (v) PostMessage(SystemTrayHelper::getWindow(), WM_OPENKEY_ACTION, OPENKEY_ACTION_CHECK_OTHER_IME, 0);
+		}));
+	ItemPtr uninstallTsf = button(ICON_DELETE, L"Gỡ bộ gõ TSF",
+		L"Gỡ bàn phím \"OpenKey\" khỏi Windows (cần quyền Admin). Có thể cài lại bằng cách chọn TSF ở mục Cơ chế gõ.",
+		L"Gỡ TSF", [owner]() { AppDelegate::getInstance()->uninstallTsf(*owner); });
+	uninstallTsf->enabled = []() { return tsfIsInstalled(); };
+	p3.push_back(uninstallTsf);
+	p3.push_back(toggle(ICON_STORE, L"Hỗ trợ ứng dụng Metro",
 		L"Hỗ trợ các ứng dụng Microsoft Store như Messenger, Instagram...",
 		GET_BOOL_OPT(vSupportMetroApp), SET_BOOL_OPT(vSupportMetroApp)));
 
 	p3.push_back(section(L"Khác"));
 	p3.push_back(button(ICON_RESET, L"Khôi phục cài đặt gốc", L"Đưa toàn bộ thiết lập về mặc định", L"Khôi phục",
 		[owner]() {
-			if (MessageBox(*owner, _T("Bạn có chắc chắn muốn thiết lập lại cài đặt gốc?"), _T("OpenKey"),
+			if (ui::messageBox(*owner, _T("Bạn có chắc chắn muốn thiết lập lại cài đặt gốc?"), _T("OpenKey"),
 				MB_ICONEXCLAMATION | MB_YESNO) == IDYES) {
 				AppDelegate::getInstance()->onDefaultConfig();
 				ui::onThemeSettingChanged();
@@ -242,7 +296,7 @@ void MainControlDialog::buildPages() {
 		[]() { AppDelegate::getInstance()->onOpenKeyExit(); }));
 
 	/*------------------- page: about -------------------*/
-	pages[5] = buildAboutItems(owner);
+	pages[PAGE_ABOUT] = buildAboutItems(owner);
 }
 
 static wstring describeRule(const AppRule& r) {
@@ -277,7 +331,7 @@ vector<ItemPtr> MainControlDialog::buildAppsPage() {
 		wstring title = r.exe;
 		if (!r.title.empty()) title += L"   ·   cửa sổ: " + r.title;
 		int index = (int)i;
-		ItemPtr it = link(ICON_APPS, title, describeRule(r), [index, changed]() { AppRuleDialog::open(index, changed); });
+		ItemPtr it = link(ICON_WINDOW, title, describeRule(r), [index, changed]() { AppRuleDialog::open(index, changed); });
 		it->buttonIcon = ICON_CHEVRON_RIGHT;
 		it->enabled = []() { return vUseAppRules != 0; };
 		list.push_back(it);
@@ -297,13 +351,82 @@ void MainControlDialog::rebuildAppsPage() {
 	}
 }
 
+vector<ItemPtr> MainControlDialog::buildHotkeyPage(const vector<wstring>& tableCodes) {
+	vector<ItemPtr> page;
+	page.push_back(section(L"Phím tắt chính"));
+	page.push_back(hotkey(ICON_LANGUAGES, L"Phím chuyển Việt / Anh",
+		L"Chọn các phím bổ trợ và một phím bất kỳ. Bấm vào ô phím rồi nhấn phím muốn dùng, Backspace để xoá.",
+		&vSwitchKeyStatus, true,
+		[]() { APP_SET_DATA(vSwitchKeyStatus, vSwitchKeyStatus); }));
+	page.back()->hotkeySwitchable = true;
+	ItemPtr h = hotkey(ICON_UNDO, L"Phím khôi phục từ",
+		L"Trả từ vừa gõ về đúng các phím đã nhấn, ví dụ \"việt\" thành \"vieejt\" (khi lỡ gõ tiếng Anh thành tiếng Việt). "
+		L"Các phím gõ tiếp của từ đó giữ nguyên, không thêm dấu.",
+		&vRestoreWordHotKey, false,
+		[]() { APP_SET_DATA(vRestoreWordHotKey, vRestoreWordHotKey); });
+	h->anyKey = true;
+	h->hotkeySwitchable = true;
+	page.push_back(h);
+	h = hotkey(ICON_MECHANISM, L"Phím chuyển cơ chế Hook / TSF",
+		L"Đổi nhanh cơ chế gõ. Lần đầu chuyển sang TSF cần quyền Admin để cài bàn phím OpenKey.",
+		&vSwitchMechanismHotKey, false,
+		[]() { APP_SET_DATA(vSwitchMechanismHotKey, vSwitchMechanismHotKey); });
+	h->anyKey = true;
+	h->hotkeySwitchable = true;
+	page.push_back(h);
+
+	page.push_back(section(L"Phím chức năng"));
+	h = hotkey(ICON_COMMAND, L"Phím bổ trợ cho phím chức năng",
+		L"Các phím chức năng bên dưới dùng cùng các phím bổ trợ này, ví dụ Ctrl + Shift + F1. Chọn ít nhất một phím.",
+		&vFunctionKeyModifiers, false,
+		[]() { APP_SET_DATA(vFunctionKeyModifiers, vFunctionKeyModifiers); });
+	h->modifiersOnly = true;
+	page.push_back(h);
+
+	struct FunctionKey { LPCWSTR title; LPCWSTR desc; LPCWSTR icon; };
+	static const FunctionKey FUNCTION_KEYS[12] = {
+		{ L"F1  ·  Bật tiếng Việt", L"", ICON_LANGUAGES },
+		{ L"F2  ·  Tắt tiếng Việt", L"", ICON_BAN },
+		{ L"F3  ·  Bảng mã Unicode", L"", ICON_FONT },
+		{ L"F4  ·  Bảng mã khác", L"Chuyển sang bảng mã chọn bên dưới", ICON_LAYERS },
+		{ L"F5  ·  Mở cài đặt", L"", ICON_SETTINGS },
+		{ L"F6  ·  Công cụ chuyển mã", L"", ICON_REPLACE },
+		{ L"F7  ·  Chuyển mã Clipboard", L"Chuyển mã nhanh nội dung đang copy (theo thiết lập của công cụ chuyển mã)", ICON_CLIPBOARD },
+		{ L"F8  ·  Bảng gõ tắt", L"", ICON_BOOK },
+		{ L"F9  ·  Bật / tắt gõ tắt", L"", ICON_LIGHTNING },
+		{ L"F10  ·  Bật / tắt kiểm tra chính tả", L"", ICON_SPELL },
+		{ L"F11  ·  Bật / tắt loại trừ ứng dụng thông minh", L"", ICON_SPARKLES },
+		{ L"F12  ·  Khởi động lại bộ gõ", L"Cài lại hook bàn phím, xoá trạng thái phím bị kẹt. Dùng khi OpenKey bỗng không gõ được.", ICON_REFRESH },
+	};
+	auto modifiersSet = []() { return (vFunctionKeyModifiers & 0xF00) != 0; };
+	for (int i = 0; i < 12; i++) {
+		int bit = 1 << i;
+		page.push_back(toggle(FUNCTION_KEYS[i].icon, FUNCTION_KEYS[i].title, FUNCTION_KEYS[i].desc,
+			[bit]() { return (vFunctionKeys & bit) ? 1 : 0; },
+			[bit](int v) { APP_SET_DATA(vFunctionKeys, v ? (vFunctionKeys | bit) : (vFunctionKeys & ~bit)); },
+			modifiersSet));
+		if (i == 3) {
+			ItemPtr d = dropdown(ICON_LAYERS, L"Bảng mã cho F4", L"", tableCodes,
+				[]() { return vFunctionKeyCodeTable; },
+				[](int v) { APP_SET_DATA(vFunctionKeyCodeTable, v); });
+			d->enabled = []() { return (vFunctionKeys & 8) != 0 && (vFunctionKeyModifiers & 0xF00) != 0; };
+			page.push_back(d);
+		}
+	}
+	page.push_back(paragraph(L"Phím chuyển mã nhanh đặt trong Công cụ chuyển mã. Phím tắt chỉ hoạt động khi OpenKey đang chạy; "
+		L"nếu trùng với phím tắt của ứng dụng khác, OpenKey sẽ dùng trước."));
+	return page;
+}
+
 vector<ItemPtr> MainControlDialog::buildImePage() {
 	vector<ItemPtr> list;
-	list.push_back(section(L"Tự động chuyển chế độ gõ"));
-	list.push_back(toggle(ICON_GLOBE, L"Tự tắt tiếng Việt khi gõ tiếng Nhật",
+	list.push_back(paragraph(
+		L"Dùng OpenKey cùng bộ gõ của các ngôn ngữ khác: OpenKey tự tắt tiếng Việt khi bạn gõ ngôn ngữ đó, rồi bật lại khi bạn quay về."));
+	list.push_back(section(L"Tiếng Nhật"));
+	list.push_back(toggle(ICON_LANGUAGES, L"Tự tắt tiếng Việt khi gõ tiếng Nhật",
 		L"Chuyển sang E ngay khi bạn bật bộ gõ tiếng Nhật (Hiragana, Katakana) để không bị lẫn dấu tiếng Việt",
 		GET_BOOL_OPT(vAutoSwitchByIME), SET_BOOL_OPT(vAutoSwitchByIME, OnAutoSwitchByIMEChanged())));
-	list.push_back(toggle(L"", L"Tự bật lại tiếng Việt khi về ENG",
+	list.push_back(toggle(ICON_REFRESH, L"Tự bật lại tiếng Việt khi về ENG",
 		L"Trở lại V khi bạn chuyển về bàn phím ENG, tiếng Việt hoặc chế độ chữ Latinh (A). Tắt nếu bạn muốn tự bật lại tiếng Việt.",
 		GET_BOOL_OPT(vAutoRestoreVietnamese), SET_BOOL_OPT(vAutoRestoreVietnamese),
 		[]() { return vAutoSwitchByIME != 0; }));
@@ -433,15 +556,16 @@ LRESULT MainControlDialog::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam,
 void MainControlDialog::requestRestartAsAdmin() {
 	OpenKeyHelper::registerRunOnStartup(false);
 	if (vRunAsAdmin && !IsUserAnAdmin()) {
-		int msgboxID = MessageBox(
+		int msgboxID = ui::messageBox(
 			hDlg,
 			_T("Bạn cần phải khởi động lại OpenKey để kích hoạt chế độ Admin!\nBạn có muốn khởi động lại OpenKey không?"),
 			_T("OpenKey"),
 			MB_ICONEXCLAMATION | MB_YESNO
 		);
 		if (msgboxID == IDYES) {
-			PostQuitMessage(0);
-			ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), 0, 0, SW_SHOWNORMAL);
+			//--restart: the new process waits until this one is closed
+			if ((INT_PTR)ShellExecute(0, L"runas", OpenKeyHelper::getFullPath().c_str(), L"--restart", 0, SW_SHOWNORMAL) > 32)
+				AppDelegate::getInstance()->onOpenKeyExit();
 		}
 	} else {
 		OpenKeyHelper::registerRunOnStartup(vRunWithWindows);

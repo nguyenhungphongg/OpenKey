@@ -7,6 +7,7 @@ which is released under GPL license.
 Modern UI: theme (light/dark), DPI, fonts and drawing helpers.
 -----------------------------------------------------------*/
 #include "UITheme.h"
+#include "resource.h"
 #include <dwmapi.h>
 #include <Uxtheme.h>
 #include <set>
@@ -28,7 +29,7 @@ namespace ui {
 	static bool _dark = false;
 	static HFONT* _fonts = NULL;							//fonts of current DPI
 	static std::map<int, std::array<HFONT, FONT_COUNT>> _fontCache;	//fonts per DPI (per monitor DPI)
-	static LPCWSTR _textFace = L"Segoe UI", _displayFace = L"Segoe UI", _iconFace = L"Segoe MDL2 Assets";
+	static LPCWSTR _textFace = L"Segoe UI", _displayFace = L"Segoe UI", _iconFace = L"OpenKey Icons";
 	static HBRUSH _inputBrush = NULL, _bgBrush = NULL;
 	static std::set<HWND> _windows;
 	static DWORD _buildNumber = 0;
@@ -105,7 +106,18 @@ namespace ui {
 			_textFace = L"Segoe UI Variable Text";
 			_displayFace = L"Segoe UI Variable Display";
 		}
-		if (hasFluent) _iconFace = L"Segoe Fluent Icons";
+		(void)hasFluent;
+	}
+
+	//Lucide icons embedded in the resources: private to OpenKey, same look on every Windows version
+	static void loadIconFont() {
+		HMODULE module = GetModuleHandle(NULL);
+		HRSRC res = FindResourceW(module, MAKEINTRESOURCEW(IDR_ICON_FONT), RT_RCDATA);
+		HGLOBAL data = res ? LoadResource(module, res) : NULL;
+		void* bytes = data ? LockResource(data) : NULL;
+		DWORD count = 0;
+		if (bytes)
+			AddFontMemResourceEx(bytes, SizeofResource(module, res), NULL, &count);
 	}
 
 	void setDpi(int value) {
@@ -209,6 +221,7 @@ namespace ui {
 			}
 		}
 		detectFontFaces();
+		loadIconFont();
 		POINT pt;
 		GetCursorPos(&pt);
 		setDpi(dpiForPoint(pt));

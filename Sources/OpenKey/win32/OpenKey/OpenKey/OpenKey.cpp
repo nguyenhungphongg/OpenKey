@@ -15,6 +15,8 @@ redistribute your new version, it MUST be open source.
 #include "AppDelegate.h"
 #include "AppRules.h"
 #include "GameMode.h"
+#include "CaretWord.h"
+#include "TsfBridge.h"
 
 #pragma comment(lib, "imm32")
 #define IMC_GETOPENSTATUS 0x0005
@@ -113,7 +115,19 @@ VOID CALLBACK titleEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent,
 static void startImeStatusTimer();
 static void stopImeStatusTimer();
 
+void loadCustomInputKeys() {
+	DWORD size = 0;
+	BYTE* data = OpenKeyHelper::getRegBinary(_T("vCustomInputKeys"), size);
+	if (data != NULL && size == sizeof(vCustomInputKeys))
+		memcpy(vCustomInputKeys, data, sizeof(vCustomInputKeys));
+}
+
+void saveCustomInputKeys() {
+	OpenKeyHelper::setRegBinary(_T("vCustomInputKeys"), (const BYTE*)vCustomInputKeys, (int)sizeof(vCustomInputKeys));
+}
+
 void OpenKeyFree() {
+	tsfBridgeFree();
 	stopImeStatusTimer();
 	UnhookWindowsHookEx(hMouseHook);
 	UnhookWindowsHookEx(hKeyboardHook);
@@ -143,6 +157,7 @@ void OpenKeyInit() {
 	APP_GET_DATA(vUseSmartSwitchKey, 1);
 	APP_GET_DATA(vUpperCaseFirstChar, 0);
 	APP_GET_DATA(vAllowConsonantZFWJ, 0);
+	APP_GET_DATA(vMinorityNames, 0);
 	APP_GET_DATA(vTempOffSpelling, 0);
 	APP_GET_DATA(vQuickStartConsonant, 0);
 	APP_GET_DATA(vQuickEndConsonant, 0);
@@ -160,7 +175,15 @@ void OpenKeyInit() {
 	APP_GET_DATA(vUseAppRules, 1);
 	appRulesLoad();
 	APP_GET_DATA(vGameMode, 1);
+	APP_GET_DATA(vEditAtCursor, 1);
 	APP_GET_DATA(vFixChromiumBrowser, 0);
+	APP_GET_DATA(vRestoreWordHotKey, EMPTY_HOTKEY);
+	APP_GET_DATA(vSwitchMechanismHotKey, EMPTY_HOTKEY);
+	APP_GET_DATA(vFunctionKeyModifiers, 0xFE0009FE);
+	APP_GET_DATA(vFunctionKeys, 0);
+	APP_GET_DATA(vFunctionKeyCodeTable, 1);
+	APP_GET_DATA(vTypingMechanism, -1); //-1: not saved yet (older version)
+	APP_GET_DATA(vWarnOtherIME, 1);
 
 	//init convert tool
 	APP_GET_DATA(convertToolDontAlertWhenCompleted, 0);
@@ -203,6 +226,9 @@ void OpenKeyInit() {
 	if (GetKeyState(VK_CAPITAL) == 1) _flag |= MASK_CAPITAL;
 	if (GetKeyState(VK_SCROLL) < 0) _flag |= MASK_SCROLL;
 
+	//keys of the custom input type
+	loadCustomInputKeys();
+
 	//init and load macro data
 	DWORD macroDataSize;
 	BYTE* macroData = OpenKeyHelper::getRegBinary(_T("macroData"), macroDataSize);
@@ -223,6 +249,12 @@ void OpenKeyInit() {
 
 	//check IME status periodically, so OpenKey can switch V/E right after user changes IME mode
 	startImeStatusTimer();
+
+	//edit the word at the cursor: worker thread reading the text before the cursor
+	caretWordInit();
+
+	//TSF text service (OpenKeyTSF64.dll): settings and current state
+	tsfBridgeInit();
 }
 
 void saveSmartSwitchKeyData() {
@@ -254,8 +286,16 @@ static HWND postTargetForFrontApp() {
 	return info.hwndFocus;
 }
 
+//a long macro: its events are collected and given to Windows in one SendInput (see handleMacro)
+static bool _batching = false;
+static vector<INPUT> _batch;
+
 static void sendEvents(const UINT& count, INPUT* events) {
 	if (_postTarget == NULL || !IsWindow(_postTarget)) {
+		if (_batching) {
+			_batch.insert(_batch.end(), events, events + count);
+			return;
+		}
 		SendInput(count, events, sizeof(INPUT));
 		return;
 	}
@@ -478,7 +518,7 @@ static void SendNewCharString(const bool& dataFromMacro = false) {
 }
 
 bool checkHotKey(int hotKeyData, bool checkKeyCode = true) {
-	if ((hotKeyData & (~0x8000)) == EMPTY_HOTKEY)
+	if ((hotKeyData & (~0x8000)) == EMPTY_HOTKEY || !IS_HOTKEY_ON(hotKeyData))
 		return false;
 	if (HAS_CONTROL(hotKeyData) ^ GET_BOOL(_lastFlag & MASK_CONTROL))
 		return false;
@@ -722,6 +762,13 @@ static bool appRejectsEmptyChar() {
 }
 
 static void handleMacro() {
+	//One SendInput for the whole macro instead of one per character: a macro of a few thousand characters was a few thousand
+	//calls made inside the keyboard hook, each waiting its turn, and the text came in slowly. One call also keeps other keys
+	//from landing in the middle of it. (Not for Notepad, which gets posted messages, nor for Metro apps, which get SendMessage
+	//calls between the keys.)
+	_batching = (_postTarget == NULL || !IsWindow(_postTarget)) &&
+		!(vSupportMetroApp && OpenKeyHelper::getLastAppExecuteName().compare("ApplicationFrameHost.exe") == 0);
+	_batch.clear();
 	//fix autocomplete
 	if (vFixRecommendBrowser && !appRejectsEmptyChar()) {
 		SendEmptyCharacter();
@@ -747,6 +794,12 @@ static void handleMacro() {
 		}
 	}
 	SendKeyCode(_keycode | (_flag & MASK_SHIFT ? CAPS_MASK : 0));
+	if (_batching) {
+		_batching = false;
+		if (!_batch.empty())
+			SendInput((UINT)_batch.size(), _batch.data(), sizeof(INPUT));
+		_batch.clear();
+	}
 }
 
 static void syncModifierState() {
@@ -795,6 +848,137 @@ static bool UnsetModifierMask(const Uint16& vkCode) {
 	return true;
 }
 
+/*---------------- "edit at cursor": track the text typed in the current field ----------------*/
+//character a key types in the application (key not handled by OpenKey)
+static wchar_t charOfTypedKey(const UINT& vk, const UINT& scanCode) {
+	BYTE state[256] = { 0 };
+	if (_flag & MASK_SHIFT) state[VK_SHIFT] = 0x80;
+	if (_flag & MASK_CAPITAL) state[VK_CAPITAL] = 0x01;
+	wchar_t buffer[4] = { 0 };
+	HKL layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), NULL));
+	int count = ToUnicodeEx(vk, scanCode, state, buffer, 4, 0x4 /*don't change keyboard state*/, layout);
+	return count == 1 ? buffer[0] : 0;
+}
+
+static inline wchar_t charOfEngineData(const Uint32& data) {
+	if (data & CHAR_CODE_MASK) return (wchar_t)(Uint16)data;
+	return (wchar_t)keyCodeToCharacter(data & (CHAR_MASK | CAPS_MASK)); //other flags (standalone, end consonant...) are not in the table
+}
+
+//a key OpenKey didn't change went to the application
+static void typedTextOnKey(const UINT& vk, const UINT& scanCode) {
+	if (OTHER_CONTROL_KEY) { //Ctrl/Alt shortcuts: paste, undo, jump by word...
+		typedTextReset(false, L"Ctrl/Alt shortcut");
+		return;
+	}
+	bool shift = (_flag & MASK_SHIFT) != 0;
+	switch (vk) {
+	case VK_LEFT:
+	case VK_RIGHT:
+		if (shift) typedTextReset(false, L"Shift + arrow"); //text selected
+		else typedTextMoveCaret(vk == VK_LEFT ? -1 : 1);
+		return;
+	case VK_BACK:
+		typedTextBackspace(1);
+		return;
+	case VK_DELETE:
+		typedTextDelete();
+		return;
+	case VK_RETURN:
+		typedTextReset(true, L"Enter"); //new line or message sent: nothing before the cursor
+		return;
+	}
+	wchar_t c = (vk >= VK_PRIOR && vk <= VK_HELP) || vk == VK_TAB || vk == VK_ESCAPE ? 0 : charOfTypedKey(vk, scanCode);
+	if (c >= 0x20) typedTextInsert(c);
+	else typedTextReset(false, L"key without character");
+}
+
+/*---------------- hot keys added in this version ----------------*/
+static bool _pendingRestoreWord = false; //"restore word": done when the modifiers are released
+static bool _keyHotKeyUsed = false; //a hot key with a key was used: nothing to check when its modifiers are released
+
+//an unassigned key (like AutoHotkey's "menu mask key"): Windows doesn't see "modifiers pressed alone" when a hot key
+//is used (Ctrl + Shift: switch keyboard layout, Win: Start menu, Alt: menu bar)
+static void sendMaskKey() {
+	INPUT input[2] = {};
+	for (int i = 0; i < 2; i++) {
+		input[i].type = INPUT_KEYBOARD;
+		input[i].ki.wVk = 0xE8;
+		input[i].ki.dwFlags = i ? KEYEVENTF_KEYUP : 0;
+		input[i].ki.dwExtraInfo = 1;
+	}
+	SendInput(2, input, sizeof(INPUT));
+}
+
+//a hot key with a key is done (the key is not sent to the application)
+static void keyHotKeyUsed() {
+	if (_flag & MODIFIER_MASK) {
+		sendMaskKey();
+		_keyHotKeyUsed = true;
+	}
+}
+
+//restore the current word to the typed keys ("việt" -> "vieejt")
+static void restoreWordHotKey() {
+	if (tsfBridgeHandlesFocus() && vLanguage == 1 && vCodeTable == 0) {
+		tsfBridgeRestoreWord(); //the text service has the word
+		return;
+	}
+	if (!vRestoreWord())
+		return;
+	_postTarget = postTargetForFrontApp();
+	typedTextBackspace(pData->backspaceCount);
+	for (int i = pData->newCharCount - 1; i >= 0 && pData->newCharCount <= MAX_BUFF; i--)
+		typedTextInsert(charOfEngineData(pData->charData[i]));
+	if (vFixRecommendBrowser && !appRejectsEmptyChar()) {
+		SendEmptyCharacter();
+		pData->backspaceCount++;
+	}
+	for (int i = 0; i < pData->backspaceCount && pData->backspaceCount < MAX_BUFF; i++)
+		SendBackspace();
+	if (!vSendKeyStepByStep) {
+		SendNewCharString();
+	} else {
+		for (int i = pData->newCharCount - 1; i >= 0 && pData->newCharCount <= MAX_BUFF; i--)
+			SendKeyCode(pData->charData[i]);
+	}
+}
+
+static inline bool isHotKeyOf(const int& hotKey) {
+	return GET_SWITCH_KEY(hotKey) == _keycode && checkHotKey(hotKey, GET_SWITCH_KEY(hotKey) != 0xFE);
+}
+
+//a key of a hot key (not only modifiers) is pressed: run it. Returns true if the key is used
+static bool runKeyHotKey() {
+	if (isHotKeyOf(vRestoreWordHotKey)) {
+		if (_flag & MODIFIER_MASK) _pendingRestoreWord = true; //the text is changed when the modifiers are released
+		else restoreWordHotKey();
+		return true;
+	}
+	if (isHotKeyOf(vSwitchMechanismHotKey)) {
+		PostMessage(SystemTrayHelper::getWindow(), WM_OPENKEY_ACTION, OPENKEY_ACTION_SWITCH_MECHANISM, 0);
+		return true;
+	}
+	//modifiers + F1...F12
+	if (_keycode >= VK_F1 && _keycode <= VK_F12 && (vFunctionKeys & (1 << (_keycode - VK_F1))) && (vFunctionKeyModifiers & 0xF00)) {
+		if (checkHotKey((vFunctionKeyModifiers & 0xF00) | _keycode)) {
+			PostMessage(SystemTrayHelper::getWindow(), WM_OPENKEY_ACTION, OPENKEY_ACTION_F1 + (_keycode - VK_F1), 0);
+			return true;
+		}
+	}
+	return false;
+}
+
+static inline bool isKeyOf(const int& hotKey, const Uint16& key) {
+	return GET_SWITCH_KEY(hotKey) == key && IS_HOTKEY_ON(hotKey);
+}
+
+static inline bool isKeyOfHotKey(const Uint16& key) {
+	return isKeyOf(vSwitchKeyStatus, key) || isKeyOf(convertToolHotKey, key) ||
+		isKeyOf(vRestoreWordHotKey, key) || isKeyOf(vSwitchMechanismHotKey, key) ||
+		(key >= VK_F1 && key <= VK_F12 && (vFunctionKeys & (1 << (key - VK_F1))));
+}
+
 LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	if (nCode < 0) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
@@ -823,24 +1007,36 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	} else if (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) {
 		//LOG(L"Key up: %d\n", keyboardData->vkCode);
 		UnsetModifierMask((Uint16)keyboardData->vkCode);
+		if (_pendingRestoreWord && !(_flag & MODIFIER_MASK)) {
+			_pendingRestoreWord = false;
+			restoreWordHotKey();
+		}
 	}
 	if (!_isFlagKey && wParam != WM_KEYUP && wParam != WM_SYSKEYUP)
 		_keycode = (Uint16)keyboardData->vkCode;
 
 	//switch language shortcut; convert hotkey
 	if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && !_isFlagKey && _keycode != 0) {
-		if (GET_SWITCH_KEY(vSwitchKeyStatus) != _keycode && GET_SWITCH_KEY(convertToolHotKey) != _keycode) {
+		if (!isKeyOfHotKey(_keycode)) {
 			_lastFlag = 0;
 		} else {
 			if (GET_SWITCH_KEY(vSwitchKeyStatus) == _keycode && checkHotKey(vSwitchKeyStatus, GET_SWITCH_KEY(vSwitchKeyStatus) != 0xFE)) {
 				switchLanguage();
 				_hasJustUsedHotKey = true;
+				keyHotKeyUsed();
 				_keycode = 0;
 				return -1;
 			}
 			if (GET_SWITCH_KEY(convertToolHotKey) == _keycode && checkHotKey(convertToolHotKey, GET_SWITCH_KEY(convertToolHotKey) != 0xFE)) {
 				AppDelegate::getInstance()->onQuickConvert();
 				_hasJustUsedHotKey = true;
+				keyHotKeyUsed();
+				_keycode = 0;
+				return -1;
+			}
+			if (runKeyHotKey()) {
+				_hasJustUsedHotKey = true;
+				keyHotKeyUsed();
 				_keycode = 0;
 				return -1;
 			}
@@ -851,7 +1047,12 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 			_lastFlag = _flag; //_lastFlag contains a released modifier (lost key up event), reset it
 		if (_lastFlag == 0 || _lastFlag < _flag)
 			_lastFlag = _flag;
-		else if (_lastFlag > _flag) {
+		else if (_lastFlag > _flag && _keyHotKeyUsed) {
+			//modifiers of a hot key with a key released: not a "modifiers only" hot key, not Ctrl / Alt alone
+			if (!(_flag & MODIFIER_MASK)) _keyHotKeyUsed = false;
+			_lastFlag = _flag;
+			_hasJustUsedHotKey = false;
+		} else if (_lastFlag > _flag) {
 			//check switch
 			if (checkHotKey(vSwitchKeyStatus, GET_SWITCH_KEY(vSwitchKeyStatus) != 0xFE)) {
 				switchLanguage();
@@ -861,12 +1062,25 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 				AppDelegate::getInstance()->onQuickConvert();
 				_hasJustUsedHotKey = true;
 			}
+			//modifiers only hot keys
+			if (GET_SWITCH_KEY(vRestoreWordHotKey) == 0xFE && checkHotKey(vRestoreWordHotKey, false)) {
+				restoreWordHotKey();
+				_hasJustUsedHotKey = true;
+			}
+			if (GET_SWITCH_KEY(vSwitchMechanismHotKey) == 0xFE && checkHotKey(vSwitchMechanismHotKey, false)) {
+				PostMessage(SystemTrayHelper::getWindow(), WM_OPENKEY_ACTION, OPENKEY_ACTION_SWITCH_MECHANISM, 0);
+				_hasJustUsedHotKey = true;
+			}
+			if (_hasJustUsedHotKey && (_flag & MODIFIER_MASK))
+				sendMaskKey(); //other modifiers still down: no Windows shortcut on their release
 			//check temporarily turn off spell checking
 			if (vTempOffSpelling && !_hasJustUsedHotKey && _lastFlag & MASK_CONTROL) {
 				vTempOffSpellChecking();
+				tsfBridgeTempOffSpelling();
 			}
 			if (vTempOffOpenKey && !_hasJustUsedHotKey && _lastFlag & MASK_ALT) {
 				vTempOffEngine();
+				tsfBridgeTempOffEngine();
 			}
 			_lastFlag = _flag;
 			_hasJustUsedHotKey = false;
@@ -875,8 +1089,21 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 
+	//the OpenKey TSF text service handles the focused field: it changes the text itself, in one step
+	//(English mode: the hook still handles macros)
+	if (tsfBridgeHandlesFocus() && vLanguage == 1 && vCodeTable == 0) {
+		if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+			vResetTyping();
+			if (IS_DOUBLE_CODE(vCodeTable)) _syncKey.clear();
+			typedTextReset(false, L"TSF text service");
+			caretWordCancel();
+		}
+		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
+	}
+
 	//Japanese IME is on: let IME handle the key
 	if (_isImeOn) {
+		if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) typedTextReset(false, L"IME on");
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
 
@@ -884,8 +1111,10 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	//before, Caps Lock was inserted into the word as a character, then Vietnamese marks stopped working
 	if ((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) && !isEngineKey(_keycode)) {
 		if (_keycode != VK_CAPITAL) { //Caps Lock doesn't move the cursor: keep the current word
-			startNewSession();
+			vResetTyping();
 			if (IS_DOUBLE_CODE(vCodeTable)) _syncKey.clear();
+			typedTextReset(false, L"key not for engine");
+			caretWordCancel();
 		}
 		return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 	}
@@ -896,6 +1125,10 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 
 	//if is in english mode
 	if (vLanguage == 0) {
+		if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+			typedTextReset(false, L"English mode");
+			caretWordCancel();
+		}
 		if (vUseMacro && vUseMacroInEnglishMode && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
 			vEnglishMode(((wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) ? vKeyEventState::KeyDown : vKeyEventState::MouseDown),
 				_keycode,
@@ -912,13 +1145,42 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 
 	//handle keyboard
 	if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+		//edit the word at the cursor: the cursor was moved right after a word ("văn|"), load this word
+		//so this key changes it ("văn" + "4" -> "vẵn") instead of starting a new word ("văn4")
+		bool controlKey = OTHER_CONTROL_KEY;
+		bool cursorKey = (_keycode >= VK_PRIOR && _keycode <= VK_DOWN) || _keycode == VK_DELETE;
+		bool wasCursorMoved = caretWordPending();
+		if (wasCursorMoved) {
+			if (!cursorKey && !_inGame && !controlKey &&
+				((_keycode >= 'A' && _keycode <= 'Z') || (_keycode >= '0' && _keycode <= '9'))) {
+				wstring word, typedWord;
+				CaretWordStatus status = caretWordGet(word, 120);
+				bool typedFound = typedTextWordBeforeCaret(typedWord);
+				//terminals: the text typed there is more reliable than what the terminal gives;
+				//applications that don't give their text: use the text typed in this field
+				if (typedTextKnown() && (status == CARET_WORD_UNKNOWN || caretWordIsTerminal())) {
+					status = typedFound ? CARET_WORD_FOUND : CARET_WORD_NONE;
+					word = typedWord;
+				}
+				bool loaded = status == CARET_WORD_FOUND && vLoadWordBeforeCursor(word.c_str(), (int)word.size());
+				typedTextLogState(L"key");
+				caretLog(L"key 0x%02X: status=%d word=\"%s\" terminal=%d loaded=%d codeTable=%d", _keycode, (int)status, word.c_str(), caretWordIsTerminal(), loaded, vCodeTable);
+			}
+			caretWordCancel();
+		}
+
 		//send event signal to Engine
 		vKeyHandleEvent(vKeyEvent::Keyboard,
 						vKeyEventState::KeyDown,
 						_keycode,
 						capsStatusOf(_keycode),
 						OTHER_CONTROL_KEY);
+
+		//cursor moved (or Backspace right after moving it): read the word before the cursor
+		if (cursorKey || (wasCursorMoved && _keycode == VK_BACK))
+			caretWordRequest();
 		if (pData->code == vDoNothing) { //do nothing
+			typedTextOnKey(_keycode, keyboardData->scanCode);
 			if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
 				if (pData->extCode == 1) { //break key
 					_syncKey.clear();
@@ -936,6 +1198,12 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 			}
 			return CallNextHookEx(hKeyboardHook, nCode, wParam, lParam);
 		} else if (pData->code == vWillProcess || pData->code == vRestore || pData->code == vRestoreAndStartNewSession) { //handle result signal
+			//text in the application after this key (before the fixes below change backspaceCount)
+			typedTextBackspace(pData->backspaceCount);
+			for (int i = pData->newCharCount - 1; i >= 0 && pData->newCharCount <= MAX_BUFF; i--)
+				typedTextInsert(charOfEngineData(pData->charData[i]));
+			if (pData->code == vRestore || pData->code == vRestoreAndStartNewSession)
+				typedTextOnKey(_keycode, keyboardData->scanCode); //the key itself is sent after the word (Enter, arrow, letter...)
 			//fix autocomplete
 			if (vFixRecommendBrowser && pData->extCode != 4 && !appRejectsEmptyChar()) {
 				if (vFixChromiumBrowser && 
@@ -973,6 +1241,7 @@ LRESULT CALLBACK keyboardHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 				}
 			}
 		} else if (pData->code == vReplaceMaro) { //MACRO
+			typedTextReset(false, L"macro");
 			handleMacro();
 		}
 		return -1; //consume event
@@ -990,6 +1259,13 @@ LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 	case WM_XBUTTONDOWN:
 	case WM_NCXBUTTONDOWN:
 	case WM_LBUTTONUP:
+		if (wParam == WM_LBUTTONUP) {
+			vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0);
+			if (IS_DOUBLE_CODE(vCodeTable)) _syncKey.clear();
+			typedTextReset(false, L"left click");
+			caretWordRequest(); //the click may have moved the cursor right after a word
+			break;
+		}
 	case WM_RBUTTONUP:
 	case WM_MBUTTONUP:
 	case WM_XBUTTONUP:
@@ -999,6 +1275,8 @@ LRESULT CALLBACK mouseHookProcess(int nCode, WPARAM wParam, LPARAM lParam) {
 		if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
 			_syncKey.clear();
 		}
+		caretWordCancel();
+		typedTextReset(false, L"mouse button");
 		break;
 	}
 	return CallNextHookEx(hMouseHook, nCode, wParam, lParam);
@@ -1016,6 +1294,9 @@ static void smartSwitchOnForeground();
 
 VOID CALLBACK winEventProcCallback(HWINEVENTHOOK hWinEventHook, DWORD dwEvent, HWND hwnd, LONG idObject, LONG idChild, DWORD dwEventThread, DWORD dwmsEventTime) {
 	HWND fg = GetForegroundWindow();
+	caretWordCancel(); //another window: the word read before is not there
+	vResetTyping(); //and the words typed before are not before the cursor
+	typedTextReset(false, L"foreground window changed");
 	bool game = vGameMode && gameModeIsGameWindow(fg);
 	//per application settings win over smart switch and game mode
 	if (appRulesApply(fg)) {
@@ -1065,4 +1346,22 @@ static void smartSwitchOnForeground() {
 			SendMessage(HWND_BROADCAST, WM_CHAR, VK_BACK, 0L);
 		}
 	}
+}
+
+//modifiers + F12: install the keyboard / mouse hooks again and forget the current state
+//(another application may have broken the hook chain, or a modifier key is "stuck")
+void OpenKeyResetHooks() {
+	UnhookWindowsHookEx(hKeyboardHook);
+	UnhookWindowsHookEx(hMouseHook);
+	HINSTANCE hInstance = GetModuleHandle(NULL);
+	hKeyboardHook = SetWindowsHookEx(WH_KEYBOARD_LL, keyboardHookProcess, hInstance, 0);
+	hMouseHook = SetWindowsHookEx(WH_MOUSE_LL, mouseHookProcess, hInstance, 0);
+	_flag = 0;
+	_lastFlag = 0;
+	_pendingRestoreWord = false;
+	_keyHotKeyUsed = false;
+	syncModifierState();
+	vResetTyping();
+	_syncKey.clear();
+	typedTextReset(false, L"reset");
 }
