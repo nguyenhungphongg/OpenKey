@@ -15,7 +15,7 @@ Edit the word at the cursor: read the word before the cursor (worker thread).
 int vEditAtCursor = 1;
 
 /*---------------- diagnostic log: %TEMP%\OpenKey-caret.log ----------------*/
-#define CARET_DEBUG_LOG 1
+#define CARET_DEBUG_LOG 0	//1 only to debug: the log contains the typed text
 static CRITICAL_SECTION _logLock;
 static bool _logReady = false;
 void caretLog(const wchar_t* format, ...) {

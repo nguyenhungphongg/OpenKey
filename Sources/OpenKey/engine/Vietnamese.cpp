@@ -27,7 +27,7 @@ map<Uint16, vector<vector<Uint16>>> _vowel = {
             {KEY_A, KEY_T},
             {KEY_A, KEY_P},
             {KEY_A},
-            {KEY_A, KEY_C},
+            {KEY_A, KEY_C}
         }
     }, {
         KEY_O, {

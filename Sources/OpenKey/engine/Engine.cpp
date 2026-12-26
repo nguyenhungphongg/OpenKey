@@ -1006,6 +1006,70 @@ void handleOldMark() {
     hNCC = hBPC;
 }
 
+/**
+ * Vowel group that is (or can still become, adding â ê ô / ă ơ ư) a Vietnamese vowel group: "oa", "ươi", "uyê",
+ * also "ie" (-> "iê"), "ưo" (-> "ươ") while the word is typed.
+ * Other groups ("tí" + "ue", "mú" + "oa", "đao" + 6 -> "aô") are not Vietnamese words: no mark is added there (the key
+ * is typed as it is, like EVKey: "đao6"), and a mark already there stays on the first vowel ("tíue", "múoa"),
+ * the rules of Vietnamese groups put it in strange places ("tiúe", "muóa").
+ */
+static bool isVietnameseVowelGroup(const int& from, const int& to) {
+    static const char* groups[] = {
+        "ai", "ao", "au", "ay", "Au", "Ay", "eo", "Eu", "ia", "iE", "iu", "oa", "oB", "oe", "oi", "Oi", "Pi", "oo",
+        "ua", "uA", "uE", "ui", "uO", "uP", "WP", "Wa", "Wi", "Wu", "uy", "yE",
+        "oai", "oay", "oao", "oeo", "uAy", "uOi", "WPi", "WPu", "uya", "uyE", "uyu", "iEu", "yEu"
+    };
+    if (to - from + 1 > 3)
+        return false;
+    char group[4] = { 0 };
+    for (int v = from; v <= to; v++) {
+        Uint16 letter = CHR(v);
+        bool hat = (TypingWord[v] & TONE_MASK) != 0, horn = (TypingWord[v] & TONEW_MASK) != 0;
+        char c;
+        switch (letter) {
+            case KEY_A: c = hat ? 'A' : (horn ? 'B' : 'a'); break;
+            case KEY_E: c = hat ? 'E' : 'e'; break;
+            case KEY_O: c = hat ? 'O' : (horn ? 'P' : 'o'); break;
+            case KEY_U: c = horn ? 'W' : 'u'; break;
+            case KEY_I: c = 'i'; break;
+            case KEY_Y: c = 'y'; break;
+            default: return true; //not a vowel letter: don't change anything
+        }
+        group[v - from] = c;
+    }
+    //same letters; a shape typed must be the shape of the group ("aô" never, "ie" may get its "ê")
+    auto baseOf = [](char c) -> char {
+        switch (c) { case 'A': case 'B': return 'a'; case 'E': return 'e'; case 'O': case 'P': return 'o'; case 'W': return 'u'; }
+        return c;
+    };
+    int count = to - from + 1;
+    for (const char* g : groups) {
+        if ((int)strlen(g) != count) continue;
+        bool match = true;
+        for (int v = 0; v < count && match; v++)
+            match = baseOf(g[v]) == baseOf(group[v]) && (group[v] == baseOf(group[v]) || group[v] == g[v]);
+        if (match) return true;
+    }
+    return false;
+}
+
+/**
+ * After a mark / shape key: the vowel group of the word can still be Vietnamese
+ * (trailing repeated vowels "màyy", "đùuu" are not counted, like insertMark)
+ */
+static bool wordVowelsCanBeVietnamese() {
+    findAndCalculateVowel();
+    if (vowelCount <= 1)
+        return true;
+    int last = VEI;
+    while (last > VSI &&
+           (TypingWord[last] & (CHAR_MASK | TONE_MASK | TONEW_MASK)) == (TypingWord[last - 1] & (CHAR_MASK | TONE_MASK | TONEW_MASK)))
+        last--;
+    if (last == VSI)
+        return true;
+    return isVietnameseVowelGroup(VSI, last);
+}
+
 void insertMark(const Uint32& markMask, const bool& canModifyFlag) {
     vowelCount = 0;
     
@@ -1042,6 +1106,10 @@ void insertMark(const Uint32& markMask, const bool& canModifyFlag) {
             handleModernMark();
         if (TypingWord[VEI] & TONE_MASK || TypingWord[VEI] & TONEW_MASK)
             vowelWillSetMark = VEI;
+        if (vowelCount >= 2 && !isVietnameseVowelGroup(VSI, VEI)) { //("gì": no vowel counted, the "i" of "gi" has the mark) //not a Vietnamese word: mark on the first vowel ("tíue", "múoa")
+            VWSM = VSI;
+            hBPC = _index - VWSM;
+        }
     }
     
     //send data
@@ -1933,7 +2001,24 @@ static void keyHandleEvent(const vKeyEvent& event,
             //restore state
             hCode = vDoNothing;
             hExt = 3; //normal key
+            //a mark or a shape that makes a word that can't be Vietnamese is not added, the key is typed as it is
+            //(like EVKey: "đao" + 6 -> "đao6", was "đaô"; "tíue" + 2 -> "tíue2"). "d", "z", brackets: not checked
+            bool checkResult = !IS_KEY_D(data) && !IS_KEY_Z(data) && data != KEY_LEFT_BRACKET && data != KEY_RIGHT_BRACKET;
+            static Uint32 savedWord[MAX_BUFF];
+            Byte savedIndex = _index;
+            bool savedTempDisable = tempDisableKey;
+            if (checkResult)
+                memcpy(savedWord, TypingWord, sizeof(savedWord));
             handleMainKey(data, _isCaps);
+            if (checkResult && hCode == vWillProcess && _index == savedIndex && _longWordHelper.empty() && !wordVowelsCanBeVietnamese()) {
+                memcpy(TypingWord, savedWord, sizeof(savedWord));
+                tempDisableKey = savedTempDisable;
+                hCode = vDoNothing;
+                hBPC = 0;
+                hNCC = 0;
+                hExt = 3;
+                insertKey(data, _isCaps);
+            }
         }
 
         if (!vFreeMark && !IS_KEY_D(data)) {
